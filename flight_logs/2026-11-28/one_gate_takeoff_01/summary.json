@@ -1,0 +1,21 @@
+{
+  "status": "aborted: 0.51 m from the setpoint -> PX4 did not confirm Auto.Hold within 3.0 s; left to PX4's offboard-loss failsafe",
+  "handoff": {
+    "confirmed": false,
+    "message": "PX4 did not confirm Auto.Hold within 3.0 s; left to PX4's offboard-loss failsafe"
+  },
+  "height_m": 2.0,
+  "climb_rate": 0.3,
+  "start_ned": [
+    0.008727324195206165,
+    0.0014678016304969788,
+    -0.4990912079811096
+  ],
+  "target_ned": [
+    0.008727324195206165,
+    0.0014678016304969788,
+    -2.4990912079811096
+  ],
+  "hover_err_mean_m": null,
+  "hover_err_max_m": null
+}
