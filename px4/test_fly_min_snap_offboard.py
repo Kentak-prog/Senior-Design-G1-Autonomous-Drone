@@ -2,7 +2,7 @@
 
 No pymavlink, no ROS, no vehicle. Covers the frame conversions, planning and
 setpoints, and the whole OFFBOARD sequence (enter OFFBOARD, hover, stream the
-trajectory, hold, AUTO.LOITER, aborts) against FakePX4 below: a stand-in for
+trajectory, hold, Position-mode / Land hand-off, aborts) against FakePX4 below: a stand-in for
 a pymavlink master whose vehicle tracks the setpoints with a simple
 first-order model in simulated time. It does NOT prove the real PX4 / MAVLink
 link behaves the same way (untested against the cluster).
@@ -93,7 +93,11 @@ class FakePX4:
         # position only advances rtf x as fast per wall second (Isaac at 0.42x,
         # PX4 lockstep off, 2026-10-23).
         self.rtf = rtf
-        self.loiter_commands = 0
+        self.loiter_commands = 0                   # accepted hand-off requests (Position or Land)
+        # Like the real drone indoors (2026-11-28): no global position, so PX4 rejects Hold (AUTO.LOITER);
+        # Position mode needs the RC link.
+        self.global_position = False
+        self.rc = True
         self.offboard_commands = 0
         self.sub = 0
         # Mode requests (Hold / Land) the "link" loses before one gets through (2026-11-24: one was lost)
@@ -231,13 +235,18 @@ class FakePX4:
             if len(recent) >= 10 and self.mode != OFFBOARD:      # PX4 wants setpoints streaming first
                 self.mode = OFFBOARD
                 self.offboard_since = self.now
-        elif cmd == 176 and int(p2) == AUTO:
+        elif cmd == 176 and int(p2) in (AUTO, POSCTL):
             self.mode_requests += 1
             if self.drop_mode_requests > 0:              # lost on the way
                 self.drop_mode_requests -= 1
                 return
+            if int(p2) == AUTO and int(p3) == fms.PX4_SUB_AUTO_LOITER and not self.global_position:
+                self.hold_rejected = getattr(self, "hold_rejected", 0) + 1   # "temporarily rejected"
+                return
+            if int(p2) == POSCTL and not self.rc:
+                return
             self.loiter_commands += 1
-            self.mode, self.sub = AUTO, int(p3)
+            self.mode, self.sub = int(p2), (int(p3) if int(p2) == AUTO else 0)
 
 
 def _args(tmp, extra=()):
@@ -363,7 +372,7 @@ def test_full_flight_against_fake_px4():
         s = json.load(f)
     assert s["status"] == "completed" and s["gates_passed"], s
     assert s["err_max_m"] < 0.5, s
-    assert fake.loiter_commands >= 1 and fake.mode == AUTO
+    assert fake.loiter_commands >= 1 and fake.mode == AUTO and fake.sub == fms.PX4_SUB_AUTO_LAND
     for name in ("plan_reference.csv", "flight_log.csv", "summary.json", "test_gates.json"):
         assert os.path.exists(os.path.join(out_dir, name)), name
     rate = len(fake.sp_times) / (fake.sp_times[-1] - fake.sp_times[0])
@@ -379,7 +388,8 @@ def test_abort_on_tracking_error():
         s = json.load(f)
     assert rc == 1 and s["status"].startswith("aborted: tracking error"), s["status"]
     assert fake.loiter_commands >= 1
-    print(f"  vehicle stops responding -> '{s['status'][:40]}...' + LOITER  OK")
+    assert fake.mode == POSCTL
+    print(f"  vehicle stops responding -> '{s['status'][:40]}...' + Position mode  OK")
 
 
 def test_abort_when_px4_leaves_offboard():
@@ -401,9 +411,9 @@ def test_baro_runaway_aborts_the_course():
     with open(os.path.join(out_dir, "summary.json")) as f:
         s = json.load(f)
     assert rc == 1 and "barometer" in s["status"] and "PILOT: PX4's height may be WRONG" in log, s["status"]
-    assert s["handoff"]["confirmed"] and fake.mode == AUTO
+    assert s["handoff"]["confirmed"] and fake.mode == POSCTL
     print(f"  truth drifts 0.4 m/s from PX4's height mid-course: aborted ({s['status'][9:60]}...), "
-          f"pilot alarm, Hold confirmed  OK")
+          f"pilot alarm, Position confirmed  OK")
 
 
 def test_baro_noise_is_quiet_on_the_course():
@@ -606,12 +616,23 @@ def test_completed_run_lands_by_default():
     assert fake.mode == AUTO and fake.sub == fms.PX4_SUB_AUTO_LAND and not fake.offboard_loss_failsafe
     fake = FakePX4()
     (rc, out_dir), _ = _quiet(_fly, fake, extra=("--yes", "--end", "hold"))
-    assert rc == 0 and fake.mode == AUTO and fake.sub == fms.PX4_SUB_AUTO_LOITER
-    fake = FakePX4(freeze_after=4.0)                     # an abort still goes to Hold, not Land
+    assert rc == 0 and fake.mode == POSCTL
+    fake = FakePX4(freeze_after=4.0)                     # an abort goes to Position, not Land
     (rc, out_dir), _ = _quiet(_fly, fake)
-    assert rc == 1 and fake.sub == fms.PX4_SUB_AUTO_LOITER
-    print(f"  completed run: LAND requested and confirmed ({s['handoff']['message']}); --end hold -> Hold; "
-          f"an abort -> Hold  OK")
+    assert rc == 1 and fake.mode == POSCTL
+    assert not getattr(fake, "hold_rejected", 0)          # never asks for Hold (needs GPS indoors)
+    print(f"  completed run: LAND requested and confirmed ({s['handoff']['message']}); --end hold -> Position; "
+          f"an abort -> Position  OK")
+
+
+def test_no_rc_falls_back_to_land():
+    fake = FakePX4(freeze_after=4.0)
+    fake.rc = False                                      # PX4 refuses Position without the RC link
+    (rc, out_dir), log = _quiet(_fly, fake)
+    s = json.load(open(os.path.join(out_dir, "summary.json")))
+    assert rc == 1 and s["handoff"]["confirmed"] and fake.mode == AUTO and fake.sub == fms.PX4_SUB_AUTO_LAND, s
+    assert "Position not accepted" in s["handoff"]["message"] and not fake.offboard_loss_failsafe
+    print(f"  abort with no RC link: Position refused, LAND requested and confirmed  OK")
 
 
 def test_hand_off_retries_lost_requests():
@@ -623,6 +644,13 @@ def test_hand_off_retries_lost_requests():
     print("  3 Land requests lost: kept holding and re-asking; the 4th got through, no failsafe  OK")
 
 
+def test_fake_rejects_hold_like_the_drone():
+    fake = FakePX4()
+    fake.command_long_send(1, 1, 176, 0, 1, AUTO, fms.PX4_SUB_AUTO_LOITER)
+    assert fake.mode != AUTO and fake.hold_rejected == 1
+    print("  fake PX4 rejects Hold without a global position, as PX4 did on 2026-11-28  OK")
+
+
 def test_hand_off_gives_up_to_px4_failsafe():
     fake = FakePX4(drop_mode_requests=10 ** 6)
     (rc, out_dir), log = _quiet(_fly, fake)
@@ -631,7 +659,7 @@ def test_hand_off_gives_up_to_px4_failsafe():
     assert "WARNING" in log and fake.mode_requests >= 10        # ~every 0.25 s for 3 s
     fake.sleep(1.5)                                              # script stopped: PX4's own failsafe acts
     assert fake.offboard_loss_failsafe and fake.mode == fake.offboard_loss_mode
-    print(f"  every Hold request lost: re-asked {fake.mode_requests}x for 3 s, then stopped and said so; "
+    print(f"  every Land request lost: re-asked {fake.mode_requests}x for 3 s, then stopped and said so; "
           f"PX4's offboard-loss failsafe took over  OK")
 
 

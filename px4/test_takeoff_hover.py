@@ -1,6 +1,6 @@
 """Self-tests for takeoff_hover.py. Run: python3 test_takeoff_hover.py
 
-No pymavlink, no vehicle: the sequence (arm, OFFBOARD, climb, hover, Hold / Land) and every abort
+No pymavlink, no vehicle: the sequence (arm, OFFBOARD, climb, hover, Position / Land) and every abort
 run against test_fly_min_snap_offboard.FakePX4, extended to start on the ground and handle arming.
 Like that fake, it does NOT prove the real PX4 / MAVLink link behaves the same way.
 """
@@ -109,11 +109,12 @@ def test_takeoff_climbs_hovers_and_holds():
     rc, log, s = _run(fake, extra=("--yes", "--height", "1.0"))
     assert rc == 0 and s["status"].startswith("completed"), log
     assert abs(_alt(fake) - (GROUND[2] + 1.0)) < 0.05, _alt(fake)
-    assert fake.armed and fake.mode == AUTO and (AUTO, th.PX4_SUB_AUTO_LOITER) in fake.mode_params
+    assert fake.armed and fake.mode == POSCTL and (POSCTL, 0) in fake.mode_params
+    assert not getattr(fake, "hold_rejected", 0)
     xy = fms.ned_to_enu(fake.pos)[:2]
     assert np.linalg.norm(xy - GROUND[:2]) < 0.02 and s["hover_err_max_m"] < 0.05
     print(f"  arm -> OFFBOARD -> climb 1.0 m above the start (to {_alt(fake):.2f} m local) -> hover "
-          f"(max error {s['hover_err_max_m'] * 100:.1f} cm) -> Hold  OK")
+          f"(max error {s['hover_err_max_m'] * 100:.1f} cm) -> Position mode  OK")
 
 
 def test_end_land():
@@ -176,7 +177,7 @@ def test_pilot_takeover_stops_sending():
     # The script only learns the mode from PX4's heartbeat (the fake's: 2 Hz; the drone's: 10 Hz), so
     # a few setpoints still go out after the switch; PX4 ignores them outside OFFBOARD. It must stop
     # within one heartbeat period and send NO mode change of its own (that would fight the pilot).
-    assert fake.sp_after_takeover <= 0.5 * 50 and (AUTO, th.PX4_SUB_AUTO_LOITER) not in fake.mode_params
+    assert fake.sp_after_takeover <= 0.5 * 50 and (POSCTL, 0) not in fake.mode_params
     assert len(fake.mode_params) == 1 and fake.mode == POSCTL
     print(f"  pilot switches mode mid-climb: script stops within one heartbeat "
           f"({fake.sp_after_takeover} setpoints after), sends no mode change  OK")
@@ -185,8 +186,8 @@ def test_pilot_takeover_stops_sending():
 def test_tracking_error_aborts_to_hold():
     fake = GroundPX4(freeze_after=1.5)               # vehicle stops following 1.5 s into OFFBOARD
     rc, log, s = _run(fake)
-    assert rc == 1 and "from the setpoint" in s["status"] and fake.mode == AUTO
-    print("  drone stops following the climb: aborts to Hold  OK")
+    assert rc == 1 and "from the setpoint" in s["status"] and fake.mode == POSCTL
+    print("  drone stops following the climb: aborts to Position mode  OK")
 
 
 def test_abort_hand_off_survives_lost_requests():
@@ -196,10 +197,10 @@ def test_abort_hand_off_survives_lost_requests():
     fake = GroundPX4(freeze_after=1.5, drop_mode_requests=2)
     rc, log, s = _run(fake)
     assert rc == 1 and "from the setpoint" in s["status"]
-    assert s["handoff"]["confirmed"] and fake.mode == AUTO and fake.sub == th.PX4_SUB_AUTO_LOITER
+    assert s["handoff"]["confirmed"] and fake.mode == POSCTL
     # >= 3: the 3rd request gets through; a 4th may go out before PX4's next heartbeat confirms (harmless)
     assert not fake.offboard_loss_failsafe and fake.mode_requests >= 3
-    print("  abort with 2 lost Hold requests: re-asked until Hold confirmed, no failsafe  OK")
+    print("  abort with 2 lost Position requests: re-asked until confirmed, no failsafe  OK")
 
 
 def _refused_by_preflight(setup, expect):
@@ -274,9 +275,9 @@ def test_baro_runaway_aborts_with_pilot_alarm():
     fake.runaway_rate, fake.baro_noise = 0.4, 0.2
     rc, log, s = _run(fake)
     assert rc == 1 and "barometer" in s["status"] and "PILOT: PX4's height may be WRONG" in log, s
-    assert s["handoff"]["confirmed"] and fake.mode == AUTO and fake.sub == th.PX4_SUB_AUTO_LOITER
+    assert s["handoff"]["confirmed"] and fake.mode == POSCTL
     print(f"  truth climbs 0.4 m/s away from PX4's height: aborted at {fake.true_offset:.2f} m divergence, "
-          f"pilot alarm, Hold confirmed  OK")
+          f"pilot alarm, Position confirmed  OK")
 
 
 def test_baro_noise_and_step_stay_quiet():
@@ -295,8 +296,8 @@ def test_no_barometer_refused_or_aborts():
     fake = GroundPX4()
     fake.baro = False
     rc, log, s = _run(fake, extra=("--yes", "--skip-preflight"))
-    assert rc == 1 and "no barometer data" in s["status"] and fake.mode == AUTO, s["status"]
-    print("  no SCALED_PRESSURE: refused by preflight; with --skip-preflight, aborts to Hold in flight  OK")
+    assert rc == 1 and "no barometer data" in s["status"] and fake.mode == POSCTL, s["status"]
+    print("  no SCALED_PRESSURE: refused by preflight; with --skip-preflight, aborts to Position in flight  OK")
 
 
 def test_no_baro_check_flag():
@@ -313,7 +314,7 @@ def test_velocity_jump_cancels_and_lands():
     rc, log, s = _run(fake)
     assert rc == 1 and "velocity chang" in s["status"] and "flight CANCELLED" in log, s["status"]
     assert s["handoff"]["confirmed"] and fake.mode == AUTO and fake.sub == th.PX4_SUB_AUTO_LAND
-    assert (AUTO, th.PX4_SUB_AUTO_LOITER) not in fake.mode_params
+    assert (POSCTL, 0) not in fake.mode_params
     # a slower 4 m/s^2 shove for 1 s: the velocity failsafe itself fires first
     fake = GroundPX4()
     fake.kick_at, fake.kick_accel, fake.kick_s = 3.0, 4.0, 1.0
@@ -342,8 +343,8 @@ def test_velocity_failsafe_quiet_on_fast_climb_and_settable():
 def test_lost_position_aborts_to_hold():
     fake = GroundPX4(drop_pos_after=1.0)
     rc, log, s = _run(fake)
-    assert rc == 1 and "no position" in s["status"] and fake.mode == AUTO
-    print("  position stream stops: aborts to Hold  OK")
+    assert rc == 1 and "no position" in s["status"] and fake.mode == POSCTL
+    print("  position stream stops: aborts to Position mode  OK")
 
 
 if __name__ == "__main__":

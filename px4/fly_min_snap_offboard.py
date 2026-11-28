@@ -8,7 +8,7 @@ reference; the repo NMPC is not in the loop yet.
 setpoint generation and the whole OFFBOARD sequence are tested against a
 fake PX4 (test_fly_min_snap_offboard.py); the real MAVLink link has not been
 flown. Start slow (the defaults: 2 m/s, 2 m/s^2) and keep a hand on Ctrl-C,
-which hands the drone back to AUTO.LOITER.
+which hands the drone to Position mode (PX4 holds where it is, the pilot can steer).
 
 WHAT IT DOES:
     heartbeat -> live pose from LOCAL_POSITION_NED / ATTITUDE (the drone must
@@ -18,7 +18,7 @@ WHAT IT DOES:
     plan misses a gate -> confirm -> stream hover setpoints, switch to
     OFFBOARD, hover --hover-s -> stream the trajectory at --rate Hz -> hold
     the end point --hover-s -> AUTO.LAND (--end land, the default: it lands
-    itself where it stopped) or AUTO.LOITER (--end hold). Writes the plan, a per-tick
+    itself where it stopped) or Position mode (--end hold: PX4 holds, sticks centered). Writes the plan, a per-tick
     setpoint/measurement log and a summary to --out-dir, and reports how the
     FLOWN path crossed each true gate.
 
@@ -31,7 +31,13 @@ clock, the setpoint outran the drone and the run aborted at t=2.2 s with
 measures). After every run the measured sim speed ratio is printed; use it
 as --time-scale for the next run.
 
-ABORTS (hold the measured position briefly, then AUTO.LOITER): tracking
+HOLD = POSITION MODE: PX4's Hold (AUTO.LOITER) needs a GLOBAL position, which this drone never has indoors
+(no GPS): it rejected every Hold request on 2026-11-28 (20_55_47.ulg, "temporarily rejected" x12). So
+"hold" here means Position mode (main mode 3): it needs only the local position and the RC link, and with the
+sticks centered PX4 holds where it is. If PX4 doesn't accept Position within 2 s (e.g. no RC), the script asks
+for Land instead.
+
+ABORTS (hold the measured position briefly, then Position mode): tracking
 error above --max-error, PX4 leaving OFFBOARD (e.g. someone switched mode),
 no LOCAL_POSITION_NED for --stale-s, or Ctrl-C.
 
@@ -433,8 +439,10 @@ class PX4Link(Vehicle):
             float(yaw_ned), 0.0)
 
 
-PX4_SUB_AUTO_LOITER = 3
+PX4_SUB_AUTO_LOITER = 3      # Hold: needs a global position, so never available indoors (see HOLD = POSITION MODE)
 PX4_SUB_AUTO_LAND = 6
+PX4_MAIN_POSCTL = 3
+PX4_MAIN_AUTO = 4
 MAV_CMD_DO_SET_MODE = 176
 MAV_MODE_FLAG_CUSTOM_MODE_ENABLED = 1
 PX4_MODE_NAMES = {1: "Manual", 2: "Altitude", 3: "Position", 4: "Auto", 5: "Acro", 6: "Offboard", 7: "Stabilized"}
@@ -447,9 +455,9 @@ def mode_name(main, sub=None):
     return PX4_MODE_NAMES.get(main, str(main))
 
 
-def hand_off(link, stream_once, main=4, sub=PX4_SUB_AUTO_LOITER, timeout=3.0, retry_s=0.25,
-             rate_hz=50.0, clock=time.monotonic, sleep=time.sleep, out=print):
-    """Leave OFFBOARD safely: request PX4 mode (main, sub), default Hold, and CONFIRM it.
+def hand_off(link, stream_once, main=PX4_MAIN_POSCTL, sub=0, timeout=3.0, retry_s=0.25,
+             rate_hz=50.0, clock=time.monotonic, sleep=time.sleep, out=print, warn=True):
+    """Leave OFFBOARD safely: request PX4 mode (main, sub), default Position, and CONFIRM it.
 
     2026-11-24: the takeoff script sent Hold once and stopped streaming; PX4 never took it, stayed in
     OFFBOARD with no setpoints, and 1 s later its offboard-loss failsafe (COM_OBL_RC_ACT) picked a mode
@@ -480,9 +488,25 @@ def hand_off(link, stream_once, main=4, sub=PX4_SUB_AUTO_LOITER, timeout=3.0, re
             last_req = clock()
         k += 1
         sleep(max(0.0, t0 + k / rate_hz - clock()))
-    out(f"WARNING: PX4 did not leave OFFBOARD for {want} within {timeout:.1f} s; stopping setpoints, so PX4's "
-        f"offboard-loss failsafe (COM_OF_LOSS_T / COM_OBL_RC_ACT) takes over. Pilot: take control.")
+    if warn:
+        out(f"WARNING: PX4 did not leave OFFBOARD for {want} within {timeout:.1f} s; stopping setpoints, so PX4's "
+            f"offboard-loss failsafe (COM_OF_LOSS_T / COM_OBL_RC_ACT) takes over. Pilot: take control.")
     return False, f"PX4 did not confirm {want} within {timeout:.1f} s; left to PX4's offboard-loss failsafe"
+
+
+def hand_off_hover_or_land(link, stream_once, land=False, rate_hz=50.0, clock=time.monotonic,
+                           sleep=time.sleep, out=print):
+    """land=True: hand_off to AUTO.LAND. Otherwise to Position mode (hover where it is, see HOLD = POSITION
+    MODE); if PX4 won't take Position within 2 s while still in OFFBOARD (e.g. no RC link), ask for Land."""
+    kw = dict(rate_hz=rate_hz, clock=clock, sleep=sleep, out=out)
+    if land:
+        return hand_off(link, stream_once, main=PX4_MAIN_AUTO, sub=PX4_SUB_AUTO_LAND, **kw)
+    ok, msg = hand_off(link, stream_once, main=PX4_MAIN_POSCTL, sub=0, timeout=2.0, warn=False, **kw)
+    if ok or link.main_mode != PX4_MAIN_OFFBOARD:
+        return ok, msg
+    out("Position mode not accepted (no RC link?): asking PX4 to LAND instead")
+    ok2, msg2 = hand_off(link, stream_once, main=PX4_MAIN_AUTO, sub=PX4_SUB_AUTO_LAND, timeout=2.0, **kw)
+    return ok2, f"Position not accepted; {msg2}"
 
 
 class OffboardRun:
@@ -722,8 +746,8 @@ class OffboardRun:
 
     def _hand_off(self):
         """Hold the measured position while asking PX4 for the next mode until it confirms: LAND after a
-        completed run with --end land (default) or after the velocity failsafe; Hold (AUTO.LOITER) after any
-        other abort. Nothing is sent if PX4 already left OFFBOARD (the pilot took over). See hand_off()."""
+        completed run with --end land (default) or after the velocity failsafe; Position mode (hover) after
+        any other abort, or Land if PX4 won't take Position. Nothing is sent if PX4 already left OFFBOARD (the pilot took over). See hand_off()."""
         self.v.poll()
         pos, _, yaw = self._measured()
         if pos is None:
@@ -738,8 +762,8 @@ class OffboardRun:
 
         try:
             land = self.land or (self.status == "completed" and self.end == "land")
-            ok, msg = hand_off(self.v, stream_once, sub=PX4_SUB_AUTO_LAND if land else PX4_SUB_AUTO_LOITER,
-                               clock=self.clock, sleep=self.sleep, out=self.out)
+            ok, msg = hand_off_hover_or_land(self.v, stream_once, land=land, clock=self.clock, sleep=self.sleep,
+                                             out=self.out)
         except KeyboardInterrupt:              # a second Ctrl-C: stop sending; PX4's failsafe acts
             ok, msg = False, "Ctrl-C during the hand-off; left to PX4's offboard-loss failsafe"
         self.out(f"hand-off: {msg}")
@@ -748,7 +772,7 @@ class OffboardRun:
     def _abort(self, reason) -> str:
         self.status = f"aborted: {reason}"
         self.out(f"ABORT: {reason}. Holding the measured position and handing PX4 to "
-                 f"{'LAND' if self.land else 'Hold'}.")
+                 f"{'LAND' if self.land else 'Position mode (hover)'}.")
         return self.status
 
 
@@ -1013,8 +1037,8 @@ def build_parser():
     ap.add_argument("--no-baro-check", action="store_true",
                     help="turn off the in-flight height-vs-barometer cross-check (px4/baro_check.py)")
     ap.add_argument("--end", choices=("land", "hold"), default="land",
-                    help="after a completed run: land where it stopped (AUTO.LAND, default) or hover there "
-                         "(AUTO.LOITER, hold). Aborts always go to Hold (violent motion: Land).")
+                    help="after a completed run: land where it stopped (AUTO.LAND, default) or hover there in "
+                         "Position mode (hold). Aborts go to Position mode (violent motion: Land).")
     ap.add_argument("--max-accel", type=float, default=None,
                     help="cancel and LAND if PX4's velocity changes faster than this, m/s^2, for 0.3 s "
                          "(px4/accel_check.py; default --a-max + 3)")

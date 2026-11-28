@@ -9,13 +9,14 @@ WHAT IT DOES:
     heartbeat -> live pose (LOCAL_POSITION_NED / ATTITUDE, i.e. PX4's VIO-based estimate) ->
     refuse unless disarmed, still and the pose is fresh -> confirm -> stream a setpoint at the
     current spot -> ARM -> OFFBOARD -> climb straight up --height m at up to --climb-rate m/s
-    (smooth start and stop) -> hover there --hold-s s -> hand PX4 to Hold (AUTO.LOITER), or
-    AUTO.LAND with --end land. Writes a per-tick log and a summary to --out-dir.
+    (smooth start and stop) -> hover there --hold-s s -> hand PX4 to Position mode (it holds
+    there with the sticks centered; PX4's Hold needs GPS, see fly_min_snap_offboard), or AUTO.LAND
+    with --end land. Writes a per-tick log and a summary to --out-dir.
 
     The height is relative to where the drone sits when the script starts, not to PX4's
     local origin (which need not be the floor: the bench read 0.76 m on 2026-11-24).
 
-    In Hold the drone keeps hovering on PX4's own position control, with nothing streaming,
+    In Position mode the drone keeps hovering on PX4's own position control, with nothing streaming,
     so fly_min_snap_offboard.py (e.g. --gate-ahead) can start from there, or the pilot can
     take over and fly it.
 
@@ -32,13 +33,14 @@ acceleration (--max-accel) for 0.3 s, the flight is cancelled and handed to LAND
 ABORTS:
     - PX4 leaves OFFBOARD (the pilot switched mode): stop sending at once, the pilot has it.
     - Arming or OFFBOARD refused / not confirmed in time: disarm (still on the ground), exit.
-    - Tracking error above --max-error, no position for --stale-s, barometer disagreement, or Ctrl-C: Hold.
+    - Tracking error above --max-error, no position for --stale-s, barometer disagreement, or Ctrl-C:
+      Position mode (Land if PX4 won't take Position).
     - Velocity changing too fast (accel_check.py): LAND.
 
 HAND-OFF (every way out of OFFBOARD except a pilot takeover): the script keeps streaming a hold setpoint
-at the measured position and repeats the Hold/Land request until PX4's heartbeat confirms it
+at the measured position and repeats the Position/Land request until PX4's heartbeat confirms it
 (fly_min_snap_offboard.hand_off). If PX4 doesn't confirm within 3 s, it stops and says so, leaving
-PX4's offboard-loss failsafe (COM_OBL_RC_ACT) to act. On 2026-11-24 a single unconfirmed Hold request
+PX4's offboard-loss failsafe (COM_OBL_RC_ACT) to act. On 2026-11-24 a single unconfirmed Hold request (rejected: Hold needs GPS)
 was ignored and that failsafe chose Altitude mode.
 
 ON THE DRONE (docker/voxl2-tflite-gpu container, pymavlink in /repo/.pylibs; voxl-vision-hub
@@ -93,7 +95,7 @@ def climb_duration(height: float, climb_rate: float) -> float:
 
 
 class Takeoff:
-    """The ARM -> OFFBOARD -> climb -> hover -> Hold/Land sequence on a PX4Link."""
+    """The ARM -> OFFBOARD -> climb -> hover -> Position/Land sequence on a PX4Link."""
 
     def __init__(self, link, height, climb_rate=0.3, hold_s=5.0, end="hold", max_error=0.5,
                  stale_s=0.5, rate_hz=50.0, arm_timeout=3.0, mode_timeout=2.0, baro=True,
@@ -146,14 +148,14 @@ class Takeoff:
         self.link.command(MAV_CMD_COMPONENT_ARM_DISARM, 0)
 
     def _finish(self, land=False):
-        """Hand PX4 to Hold (or Land) and CONFIRM it, holding the measured position meanwhile
-        (fms.hand_off). 2026-11-24 the single unconfirmed Hold request was never taken."""
+        """Hand PX4 to Position mode (or Land) and CONFIRM it, holding the measured position meanwhile
+        (fms.hand_off_hover_or_land). PX4 rejects Hold indoors (it needs GPS)."""
         self.link.poll()
         hold = np.array(self.link.pos_ned if self.link.pos_ned is not None else self.target_ned, dtype=float)
-        sub = PX4_SUB_AUTO_LAND if (land or self.end == "land") else PX4_SUB_AUTO_LOITER
         try:
-            ok, msg = fms.hand_off(self.link, lambda: self._send(hold), main=PX4_MAIN_AUTO, sub=sub,
-                                   rate_hz=1.0 / self.dt, clock=self.clock, sleep=self.sleep)
+            ok, msg = fms.hand_off_hover_or_land(self.link, lambda: self._send(hold),
+                                                 land=land or self.end == "land", rate_hz=1.0 / self.dt,
+                                                 clock=self.clock, sleep=self.sleep)
         except KeyboardInterrupt:
             ok, msg = False, "Ctrl-C during the hand-off; left to PX4's offboard-loss failsafe"
         self.handoff = {"confirmed": ok, "message": msg}
@@ -252,7 +254,7 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
     T = climb_duration(args.height, args.climb_rate)
     print(f"[plan] arm, OFFBOARD, climb {args.height:.2f} m straight up in {T:.1f} s "
           f"(peak {args.climb_rate:.2f} m/s) to PX4 local z {p[2] - args.height:+.2f} (NED), "
-          f"hover {args.hold_s:.0f} s, then {'AUTO.LAND' if args.end == 'land' else 'Hold'}")
+          f"hover {args.hold_s:.0f} s, then {'AUTO.LAND' if args.end == 'land' else 'Position mode (hover)'}")
     if not args.yes:
         reply = ask("Take off? Pilot ready on the RC, props clear? [y/N] ").strip().lower()
         if reply not in ("y", "yes"):
@@ -296,8 +298,8 @@ def build_parser():
     ap.add_argument("--climb-rate", type=float, default=0.3, help="peak climb speed, m/s (default 0.3)")
     ap.add_argument("--hold-s", type=float, default=5.0, help="hover in OFFBOARD before handing over, s")
     ap.add_argument("--end", choices=("hold", "land"), default="hold",
-                    help="after the hover: Hold (AUTO.LOITER, default) or AUTO.LAND")
-    ap.add_argument("--max-error", type=float, default=0.5, help="abort to Hold beyond this, m (default 0.5)")
+                    help="after the hover: stay hovering in Position mode (hold, default) or AUTO.LAND")
+    ap.add_argument("--max-error", type=float, default=0.5, help="abort (to Position mode) beyond this, m (default 0.5)")
     ap.add_argument("--stale-s", type=float, default=0.5, help="abort if no position for this long, s")
     ap.add_argument("--rate", type=float, default=50.0, help="setpoint rate, Hz (default 50)")
     ap.add_argument("--connection", default="udpin:127.0.0.1:14551",
