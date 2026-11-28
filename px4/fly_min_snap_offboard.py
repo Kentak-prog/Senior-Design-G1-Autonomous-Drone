@@ -17,7 +17,8 @@ WHAT IT DOES:
     (Trajectory/gate_path.plan_gate_trajectory, unchanged) -> refuse if the
     plan misses a gate -> confirm -> stream hover setpoints, switch to
     OFFBOARD, hover --hover-s -> stream the trajectory at --rate Hz -> hold
-    the end point --hover-s -> AUTO.LOITER. Writes the plan, a per-tick
+    the end point --hover-s -> AUTO.LAND (--end land, the default: it lands
+    itself where it stopped) or AUTO.LOITER (--end hold). Writes the plan, a per-tick
     setpoint/measurement log and a summary to --out-dir, and reports how the
     FLOWN path crossed each true gate.
 
@@ -492,8 +493,9 @@ class OffboardRun:
 
     def __init__(self, link: PX4Link, setpoints: Setpoints, rate_hz=50.0, hover_s=3.0,
                  max_error=1.5, stale_s=0.5, time_scale=1.0, reposition_speed=None,
-                 settle_tol=0.15, settle_timeout=20.0, baro=True, max_accel=None,
+                 settle_tol=0.15, settle_timeout=20.0, baro=True, max_accel=None, end="land",
                  clock=time.monotonic, sleep=time.sleep, out=print):
+        self.end = end                  # after a COMPLETED run: "land" (AUTO.LAND) or "hold" (AUTO.LOITER)
         import baro_check
         import accel_check
         self.accel_check = accel_check
@@ -719,8 +721,9 @@ class OffboardRun:
             self.handoff = self._hand_off()
 
     def _hand_off(self):
-        """Hold the measured position while asking PX4 for Hold (AUTO.LOITER) until it confirms; nothing
-        is sent if PX4 already left OFFBOARD (the pilot took over). See hand_off()."""
+        """Hold the measured position while asking PX4 for the next mode until it confirms: LAND after a
+        completed run with --end land (default) or after the velocity failsafe; Hold (AUTO.LOITER) after any
+        other abort. Nothing is sent if PX4 already left OFFBOARD (the pilot took over). See hand_off()."""
         self.v.poll()
         pos, _, yaw = self._measured()
         if pos is None:
@@ -734,7 +737,8 @@ class OffboardRun:
             self._log("handoff", self.clock() - t_start, p, vel, y)
 
         try:
-            ok, msg = hand_off(self.v, stream_once, sub=PX4_SUB_AUTO_LAND if self.land else PX4_SUB_AUTO_LOITER,
+            land = self.land or (self.status == "completed" and self.end == "land")
+            ok, msg = hand_off(self.v, stream_once, sub=PX4_SUB_AUTO_LAND if land else PX4_SUB_AUTO_LOITER,
                                clock=self.clock, sleep=self.sleep, out=self.out)
         except KeyboardInterrupt:              # a second Ctrl-C: stop sending; PX4's failsafe acts
             ok, msg = False, "Ctrl-C during the hand-off; left to PX4's offboard-loss failsafe"
@@ -926,6 +930,7 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
                          reposition_speed=args.reposition_speed if args.reposition else None,
                          baro=not args.no_baro_check,
                          max_accel=args.max_accel if args.max_accel is not None else args.a_max + 3.0,
+                         end=args.end,
                          clock=clock, sleep=sleep)
     print(f"[failsafe] cancel and LAND if the velocity changes faster than {runner.accel.max_accel:.1f} m/s^2 "
           f"for {runner.accel.sustain:.1f} s")
@@ -1007,6 +1012,9 @@ def build_parser():
     ap.add_argument("--yes", action="store_true", help="do not ask before flying")
     ap.add_argument("--no-baro-check", action="store_true",
                     help="turn off the in-flight height-vs-barometer cross-check (px4/baro_check.py)")
+    ap.add_argument("--end", choices=("land", "hold"), default="land",
+                    help="after a completed run: land where it stopped (AUTO.LAND, default) or hover there "
+                         "(AUTO.LOITER, hold). Aborts always go to Hold (violent motion: Land).")
     ap.add_argument("--max-accel", type=float, default=None,
                     help="cancel and LAND if PX4's velocity changes faster than this, m/s^2, for 0.3 s "
                          "(px4/accel_check.py; default --a-max + 3)")

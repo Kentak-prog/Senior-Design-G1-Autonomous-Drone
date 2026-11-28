@@ -368,7 +368,7 @@ def test_full_flight_against_fake_px4():
         assert os.path.exists(os.path.join(out_dir, name)), name
     rate = len(fake.sp_times) / (fake.sp_times[-1] - fake.sp_times[0])
     assert 45.0 < rate < 55.0, rate
-    print(f"  fake PX4: OFFBOARD -> trajectory -> LOITER, all gates passed, "
+    print(f"  fake PX4: OFFBOARD -> trajectory -> LAND, all gates passed, "
           f"err max {s['err_max_m']:.2f} m, setpoints {rate:.0f} Hz  OK")
 
 
@@ -598,22 +598,29 @@ def test_plan_only_needs_no_px4():
 # Confirmed hand-off out of OFFBOARD (2026-11-24: one Hold request was lost)
 # --------------------------------------------------------------------------
 
-def test_hand_off_confirms_hold():
+def test_completed_run_lands_by_default():
     fake = FakePX4()
     (rc, out_dir), _ = _quiet(_fly, fake)
     s = json.load(open(os.path.join(out_dir, "summary.json")))
     assert rc == 0 and s["handoff"]["confirmed"], s["handoff"]
-    assert fake.mode == AUTO and fake.sub == fms.PX4_SUB_AUTO_LOITER and not fake.offboard_loss_failsafe
-    print(f"  completed run: Hold requested and confirmed ({s['handoff']['message']})  OK")
+    assert fake.mode == AUTO and fake.sub == fms.PX4_SUB_AUTO_LAND and not fake.offboard_loss_failsafe
+    fake = FakePX4()
+    (rc, out_dir), _ = _quiet(_fly, fake, extra=("--yes", "--end", "hold"))
+    assert rc == 0 and fake.mode == AUTO and fake.sub == fms.PX4_SUB_AUTO_LOITER
+    fake = FakePX4(freeze_after=4.0)                     # an abort still goes to Hold, not Land
+    (rc, out_dir), _ = _quiet(_fly, fake)
+    assert rc == 1 and fake.sub == fms.PX4_SUB_AUTO_LOITER
+    print(f"  completed run: LAND requested and confirmed ({s['handoff']['message']}); --end hold -> Hold; "
+          f"an abort -> Hold  OK")
 
 
 def test_hand_off_retries_lost_requests():
     fake = FakePX4(drop_mode_requests=3)
     (rc, out_dir), _ = _quiet(_fly, fake)
     s = json.load(open(os.path.join(out_dir, "summary.json")))
-    assert s["handoff"]["confirmed"] and fake.mode == AUTO and fake.sub == fms.PX4_SUB_AUTO_LOITER, s["handoff"]
+    assert s["handoff"]["confirmed"] and fake.mode == AUTO and fake.sub == fms.PX4_SUB_AUTO_LAND, s["handoff"]
     assert fake.mode_requests == 4 and not fake.offboard_loss_failsafe
-    print("  3 Hold requests lost: kept holding and re-asking; the 4th got through, no failsafe  OK")
+    print("  3 Land requests lost: kept holding and re-asking; the 4th got through, no failsafe  OK")
 
 
 def test_hand_off_gives_up_to_px4_failsafe():
@@ -678,14 +685,14 @@ def test_single_gate_flight_against_fake_px4():
     assert rc == 0, log[-2000:]
     assert len(manifest["gates"]) == 1 and summary["gates_passed"], summary["crossings"]
     assert summary["plan_peak_speed"] <= 1.0 + 1e-3 and summary["plan_peak_accel"] <= 1.0 + 1e-3
-    assert summary["err_max_m"] < 0.5 and fake.loiter_commands >= 1
+    assert summary["err_max_m"] < 0.5 and fake.loiter_commands >= 1 and fake.sub == fms.PX4_SUB_AUTO_LAND
     # the plan ends 2 m past the gate (--finish-dist), not the default 4
     h = math.radians(LAB_HEADING_DEG)
     end = fms.ned_to_enu(fake.pos)
     past = float((end - LAB_START) @ np.array([math.cos(h), math.sin(h), 0.0])) - 3.0
     assert 1.5 < past < 2.5, past
     print(f"  one gate 3 m ahead at 1 m/s: passed, peak {summary['plan_peak_speed']:.2f} m/s, "
-          f"stops {past:.2f} m past the gate, then AUTO.LOITER  OK")
+          f"stops {past:.2f} m past the gate, then AUTO.LAND  OK")
 
 
 def _cam(age=0.2, dets=None):

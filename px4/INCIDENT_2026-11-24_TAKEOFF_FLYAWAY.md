@@ -159,6 +159,51 @@ Stabilized/Manual mode were independent of it.
 - On the bench, PX4's barometric height drifted ~1.3 m "upward" over the first ~15 minutes after boot
   (fast at first, then leveling off): let the drone warm up until the height reading is steady before flying.
 
+## Update 2026-11-28: a second cause, without the VIO
+
+With the VIO off and `EKF2_EV_CTRL = 0`, props-off arming on the bench reproduced the same start as this
+crash. PX4's height estimate ran **downward** while the drone sat or was held still. Logs are in
+`flight_logs/2026-11-28/px4_logs/`.
+
+| Seconds after arming | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|
+| PX4 "sinking" speed, 11-28 bench (21_23_49, table bumped) | 0.04 | 0.18 | 0.35 | 0.50 m/s |
+| PX4 "sinking" speed, 11-24 crash (21_49_16) | 0.11 | 0.19 | 0.30 | 0.39 m/s |
+
+On the bench it reached 1.9 m below the truth in 10 s. Held by hand (21_35_32), PX4 said 1.5 m *below*
+the desk while the rangefinder and barometer both read ~0.85 m and ~+0.15 m *up*.
+
+**Mechanism:**
+- When the drone is disturbed or vibrating, the accelerometer's vertical reading drops by 0.1–0.2 m/s²:
+  9.74 → 9.53 on the bench, 9.80 → 9.44 at the crash spool-up. In the 11-03 hovers it read 9.53–9.67
+  where it should read ~9.8.
+- PX4 integrates that as falling.
+- With `EKF2_BARO_NOISE = 3.0`, it barely listened to the barometer.
+- With the barometer as the height reference, the rangefinder (fused 99% of the time) mostly corrected
+  PX4's estimate of the floor, not of its own height.
+- Within ~4 s PX4 also declared itself airborne, which removes the on-ground constraints.
+
+In flight, an estimate that says "sinking" makes the controller climb, and Hold or Altitude then fly on
+the same wrong height. So the VIO failure was real, but this second path was present on 11-24 as well.
+
+**Fix and its test** (props off, hand-held lift and hold, same procedure each run):
+
+| Setting | Estimate vs rangefinder while held |
+|---|---|
+| `EKF2_BARO_NOISE` 3.0 | −1.6 m mean (wrong direction) |
+| **`EKF2_BARO_NOISE` 1.0** | +0.2 m, steady within ~±0.15 m |
+| 1.0 + `EKF2_RNG_CTRL` 2 | Same as 1.0 over one surface, but thrown ~1.5 m by the step off the desk edge (the gate-bar risk) |
+
+**Set 2026-11-28 and saved:** `EKF2_BARO_NOISE = 1.0`. `EKF2_RNG_CTRL` stays at 1.
+
+**Still to do:**
+- Confirm in a manual Position-mode hover before any script. Expect more height bounce from barometer
+  noise and prop wash.
+- Reduce the in-flight vibration (accel vibration metric ~1.4 in the 11-03 hovers vs ~0.04 on the bench):
+  props, motor screws, VOXL 2 mounting.
+- The barometer's temperature compensation is calibrated only to 62.8 °C (`TC_B0_TMAX`), but the board
+  runs at ~73 °C.
+
 ## Actions before the next flight
 
 0. **Check the motor and prop on ESC 1** (and all props after the impact): spin-up on the bench,
@@ -174,7 +219,8 @@ Stabilized/Manual mode were independent of it.
 4. **Script safeguards** (to add to `takeoff_hover.py` / `fly_min_snap_offboard.py`):
    - ~~Refuse to arm unless PX4 reports a healthy estimator and its position source (now optical flow)
      is being fused.~~ **Done 2026-11-25** (`px4/preflight.py`, run by both scripts before the confirm
-     prompt). On the drone it currently refuses only because `EKF2_EV_CTRL = 13`.
+     prompt). It passed on the drone 2026-11-28, after `EKF2_EV_CTRL` was set to 0. It runs disarmed,
+     so it cannot see the arming-time runaway described in **Update 2026-11-28**.
    - ~~On abort, keep streaming a hold setpoint and repeat the mode request until PX4 confirms the new
      mode; never stop streaming with PX4 still in OFFBOARD.~~ **Done 2026-11-25** (`hand_off()` in
      `fly_min_snap_offboard.py`, used by both scripts; tested against a fake PX4 that loses requests).

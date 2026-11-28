@@ -101,11 +101,18 @@ def run_checks(link, on_ground=True, window_s=3.0, clock=time.monotonic, sleep=t
                 "position z": EST_POS_VERT_ABS}
         bad = [n for n, bit in need.items() if not e.flags & bit]
         ratios = {"vel": e.vel_ratio, "pos xy": e.pos_horiz_ratio, "pos z": e.pos_vert_ratio}
-        high = [f"{k} {v:.2f}" for k, v in ratios.items() if not (v < 1.0)]
+        # NaN = PX4 has no measurement of that kind to test. Normal for "pos xy" with optical flow only
+        # (flow aids velocity; with no GPS / VIO there is no horizontal POSITION measurement; seen on the
+        # drone 2026-11-28). A missing velocity or height measurement is not normal: still a failure.
+        nan_ok = {"pos xy"}
+        high = [k for k, v in ratios.items() if not (v < 1.0) and not (k in nan_ok and v != v)]
+
+        def fmt(k, v):
+            return f"{k} n/a (no position measurement: flow aids velocity)" if v != v and k in nan_ok else f"{k} {v:.2f}"
         add("estimator", not bad and not high,
             ("invalid: " + ", ".join(bad) + "; " if bad else "")
-            + "innovation ratios " + ", ".join(f"{k} {v:.2f}" for k, v in ratios.items())
-            + (" (>= 1: PX4 rejecting measurements)" if high else ""))
+            + "innovation ratios " + ", ".join(fmt(k, v) for k, v in ratios.items())
+            + (f" ({', '.join(high)} >= 1 or missing: PX4 rejecting or lacking measurements)" if high else ""))
 
     s = _fresh(link, "SYS_STATUS", now, 2.0)
     if s is None:

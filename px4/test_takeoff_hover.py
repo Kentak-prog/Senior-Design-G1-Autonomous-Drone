@@ -227,6 +227,11 @@ def test_preflight_refuses_vision_sources():
 def test_preflight_refuses_bad_estimator():
     _refused_by_preflight(lambda f: setattr(f, "est_flags", 0x033e & ~0x8), "invalid: position xy")
     _refused_by_preflight(lambda f: setattr(f, "est_ratios", (0.03, 1.4, 0.01)), "PX4 rejecting")
+    _refused_by_preflight(lambda f: setattr(f, "est_ratios", (float("nan"), 0.1, 0.01)), "lacking")
+    fake = GroundPX4()
+    fake.est_ratios = (0.06, float("nan"), 0.01)       # the real drone, 2026-11-28: flow only, no xy position
+    rc, log, _ = _run(fake)
+    assert rc == 0 and "pos xy n/a" in log, log[:1500]
     _refused_by_preflight(lambda f: setattr(f, "sys_health", 0x8), "attitude")
     _refused_by_preflight(lambda f: setattr(f, "sys_health", 0x200000), "barometer")
     print("  estimator position invalid / innovations rejected / AHRS or barometer unhealthy: refused  OK")
