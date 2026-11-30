@@ -842,6 +842,101 @@ def test_gate_from_camera_flight_against_fake_px4():
           "unsafe placement or bad flags refused before OFFBOARD  OK")
 
 
+COURSE2 = {"course_name": "test2", "gates": [
+    {"ahead": 3.0, "left": 0.2, "height": 1.5},
+    {"ahead": 6.0, "left": -1.0, "height": 1.5, "yaw_deg": -10.0}]}
+
+
+def _course_file(course=COURSE2):
+    path = os.path.join(tempfile.mkdtemp(), "course.json")
+    with open(path, "w") as f:
+        json.dump(course, f)
+    return path
+
+
+def test_relative_course_specs():
+    h = math.radians(LAB_HEADING_DEG)
+    specs = fms.relative_course_specs(COURSE2["gates"], LAB_START, h, floor_z=-0.02)
+    for g, rel in zip(specs, COURSE2["gates"]):
+        a, l = rel["ahead"], rel["left"]
+        want = LAB_START[:2] + [a * math.cos(h) - l * math.sin(h), a * math.sin(h) + l * math.cos(h)]
+        assert np.allclose([g["x"], g["y"]], want) and abs(g["z"] - 1.48) < 1e-9, (g, want)
+        assert abs(g["yaw_deg"] - (LAB_HEADING_DEG + rel.get("yaw_deg", 0.0))) < 1e-9
+    up = fms.relative_course_specs([{"ahead": 2.0, "left": 0.0, "up": 0.3}], LAB_START, h)
+    assert abs(up[0]["z"] - (LAB_START[2] + 0.3)) < 1e-9
+    try:
+        fms.relative_course_specs(COURSE2["gates"], LAB_START, h, floor_z=None)
+        raise AssertionError("height without a floor accepted")
+    except ValueError:
+        pass
+    print("  --course-relative: taped ahead/left/height/yaw -> PX4 frame from the start pose  OK")
+
+
+def test_anchor_course():
+    h = math.radians(LAB_HEADING_DEG)
+    specs = fms.relative_course_specs(COURSE2["gates"], LAB_START, h, floor_z=-0.02)
+    m0 = dict(specs[0], x=specs[0]["x"] + 0.2, y=specs[0]["y"] - 0.1, z=specs[0]["z"] + 0.05)
+    out, d, msg = fms.anchor_course(specs, m0)
+    assert out is not None and np.allclose(d, [0.2, -0.1, 0.05]), msg
+    assert all(abs(o["x"] - g["x"] - 0.2) < 1e-9 and abs(o["y"] - g["y"] + 0.1) < 1e-9 for o, g in zip(out, specs))
+    for bad in (dict(m0, x=specs[0]["x"] + 0.8), dict(m0, z=specs[0]["z"] + 0.5),
+                dict(m0, yaw_deg=specs[0]["yaw_deg"] + 20.0)):
+        assert fms.anchor_course(specs, bad)[0] is None
+    print("  --anchor-camera: course shifted onto the camera's first gate; >0.5 m / >0.3 m / >15 deg refused  OK")
+
+
+def _frames_for_gate(spec, start, heading_deg, n=60):
+    """Camera frames (/latest.json) that see `spec` from a level drone at `start`, heading heading_deg."""
+    h = math.radians(heading_deg)
+    d = np.array([spec["x"], spec["y"]]) - start[:2]
+    fwd = d[0] * math.cos(h) + d[1] * math.sin(h)
+    left = -d[0] * math.sin(h) + d[1] * math.cos(h)
+    ang = math.radians(spec["yaw_deg"] - heading_deg)
+    return _cam_frames(n=n, x=-left, y=-(spec["z"] - start[2]), z=fwd - fms.CAMERA_AHEAD_OF_BODY_M,
+                       nx=-math.sin(ang), nz=math.cos(ang), jitter=0.005)
+
+
+def test_course_relative_anchored_flight_against_fake_px4():
+    h = math.radians(LAB_HEADING_DEG)
+    specs = fms.relative_course_specs(COURSE2["gates"], LAB_START, h, floor_z=LAB_START[2] - (LAB_START[2] + 0.02))
+    real_g0 = dict(specs[0], x=specs[0]["x"] - 0.2 * math.sin(h), y=specs[0]["y"] + 0.2 * math.cos(h))  # 0.2 m left
+    path = _course_file()
+    real = fms.fetch_camera_gate
+    try:
+        frames = iter(_frames_for_gate(real_g0, LAB_START, LAB_HEADING_DEG))
+        fms.fetch_camera_gate = lambda url, timeout=3.0: next(frames)
+        fake = FakePX4(start_enu=LAB_START, heading_enu_deg=LAB_HEADING_DEG)
+        extra = ("--yes", "--course-relative", path, "--anchor-camera", "--camera-url", "http://x/latest.json",
+                 "--v-max", "0.5", "--a-max", "0.5", "--finish-dist", "1.5", "--max-error", "0.5")
+        (rc, out_dir), log = _quiet(_fly, fake, extra=extra)
+        assert rc == 0, log[-2000:]
+        s = json.load(open(os.path.join(out_dir, "summary.json")))
+        g = json.load(open(os.path.join(out_dir, "test_gates.json")))["gates"]
+        assert s["gates_passed"] and fake.sub == fms.PX4_SUB_AUTO_LAND, s
+        assert abs(g[0]["x"] - real_g0["x"]) < 0.03 and abs(g[0]["y"] - real_g0["y"]) < 0.03, (g[0], real_g0)
+        assert "[anchor]" in log and "[course] floor" in log
+        far = dict(real_g0, x=real_g0["x"] + 0.9)                       # tape 0.9 m off: refuse
+        frames = iter(_frames_for_gate(far, LAB_START, LAB_HEADING_DEG))
+        fake = FakePX4(start_enu=LAB_START, heading_enu_deg=LAB_HEADING_DEG)
+        (rc, _), log = _quiet(_fly, fake, extra=extra)
+        assert rc == 2 and "disagree" in log and fake.offboard_commands == 0, log[-1200:]
+    finally:
+        fms.fetch_camera_gate = real
+    print("  --course-relative --anchor-camera on the fake PX4: 2-gate course shifted 0.2 m onto the camera, "
+          "both gates passed, landed; 0.9 m disagreement refused before OFFBOARD  OK")
+
+
+def test_slalom3_lab_plan_only():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "courses", "slalom3_lab.json")
+    out = os.path.join(tempfile.mkdtemp(), "plan")
+    args = fms.build_parser().parse_args(["--plan-only", "--course-relative", path, "--start", "0", "0", "1.9",
+                                          "--heading", "0", "--v-max", "0.4", "--a-max", "0.5",
+                                          "--finish-dist", "1.5", "--out-dir", out])
+    rc, log = _quiet(fms.run, args)
+    assert rc == 0 and "slalom3_lab" in log, log[-1500:]
+    print("  courses/slalom3_lab.json: --plan-only plans through all 3 gates  OK")
+
+
 def test_gate_ahead_refuses_reposition():
     fake = FakePX4(start_enu=LAB_START, heading_enu_deg=LAB_HEADING_DEG)
     (rc, _), log = _quiet(_fly, fake, extra=(*SINGLE, "--reposition"))

@@ -282,6 +282,79 @@ def gate_from_camera(samples, start_enu, heading_enu: float, side: float = 0.863
     return spec, msg
 
 
+def load_relative_course(path):
+    """A taped course (see px4/courses/README.md): gates measured from the start spot and heading.
+    Returns (name, [gate dicts]); each gate has ahead (m), left (m), height (m above the floor) or
+    up (m above the start hover), and optionally yaw_deg (vs the start heading, + = turned left / CCW)
+    and side (opening, m)."""
+    with open(path) as f:
+        raw = json.load(f)
+    gates = raw["gates"]
+    if not gates:
+        raise ValueError(f"{path}: no gates")
+    for i, g in enumerate(gates):
+        if "ahead" not in g or "left" not in g or ("height" not in g and "up" not in g):
+            raise ValueError(f"{path}: gate {i} needs ahead, left, and height (or up)")
+    return raw.get("course_name", os.path.splitext(os.path.basename(path))[0]), gates
+
+
+def relative_course_specs(gates_rel, start_enu, heading_enu: float, floor_z=None, default_side: float = 0.8636):
+    """Manifest gate specs (ENU, PX4's frame) for a taped course, from the drone's start position and
+    heading. `height` is above the floor (floor_z = PX4's z of the floor, e.g. start z - rangefinder);
+    `up` is above the start position."""
+    p = np.asarray(start_enu, dtype=float)
+    c, s = math.cos(heading_enu), math.sin(heading_enu)
+    specs = []
+    for i, g in enumerate(gates_rel):
+        a, l = float(g["ahead"]), float(g["left"])
+        if "height" in g:
+            if floor_z is None:
+                raise ValueError(f"gate {i} gives a height above the floor, but the floor height is unknown "
+                                 f"(no rangefinder reading)")
+            z = float(floor_z) + float(g["height"])
+        else:
+            z = p[2] + float(g["up"])
+        specs.append({"name": g.get("name", f"gate_{i}"), "x": float(p[0] + a * c - l * s),
+                      "y": float(p[1] + a * s + l * c), "z": z,
+                      "yaw_deg": math.degrees(heading_enu) + float(g.get("yaw_deg", 0.0)),
+                      "side": float(g.get("side", default_side))})
+    return specs
+
+
+ANCHOR_LIMITS = {"fwd_min": 1.0, "fwd_max": 6.0, "side": 2.5, "up": 2.0, "angle_deg": 45.0}
+
+
+def anchor_course(specs, measured0, max_xy: float = 0.5, max_z: float = 0.3, max_yaw_deg: float = 15.0):
+    """Shift a taped course so its first gate sits where the camera measured it (measured0: a spec from
+    gate_from_camera). Translation only: one gate can't separate a heading error from a position error,
+    so the measured gate's facing is only checked, not applied. Returns (specs, shift, message) or
+    (None, shift, reason) when the camera disagrees with the tape by more than the limits."""
+    d = np.array([measured0["x"] - specs[0]["x"], measured0["y"] - specs[0]["y"], measured0["z"] - specs[0]["z"]])
+    dyaw = (measured0["yaw_deg"] - specs[0]["yaw_deg"] + 180.0) % 360.0 - 180.0
+    msg = (f"camera moves {specs[0]['name']} by {d[0]:+.2f} E / {d[1]:+.2f} N / {d[2]:+.2f} up m "
+           f"({float(np.hypot(d[0], d[1])):.2f} m horizontally) and sees it turned {dyaw:+.1f} deg from the tape")
+    bad = []
+    if float(np.hypot(d[0], d[1])) > max_xy:
+        bad.append(f"horizontal shift > {max_xy} m")
+    if abs(d[2]) > max_z:
+        bad.append(f"height shift > {max_z} m")
+    if abs(dyaw) > max_yaw_deg:
+        bad.append(f"facing differs by > {max_yaw_deg:.0f} deg")
+    if bad:
+        return None, d, msg + ". Too far from the taped course: " + "; ".join(bad)
+    out = [dict(g, x=g["x"] + d[0], y=g["y"] + d[1], z=g["z"] + d[2]) for g in specs]
+    return out, d, msg
+
+
+def sample_camera(url, sleep, n: int = 15, dt: float = 0.1):
+    """n /latest.json samples, dt apart. Raises on any fetch / parse failure."""
+    out = []
+    for _ in range(n):
+        out.append(fetch_camera_gate(url))
+        sleep(dt)
+    return out
+
+
 def camera_check(data, dist: float, dz: float, tol: float, max_age_s: float = 2.0):
     """Compare the camera's newest gate estimate with the gate `dist` m ahead, `dz` m up.
     Returns (ok, message). Uses corner fixes (yolo+color) only: box-only fixes assume a facing
@@ -876,7 +949,24 @@ def wait_for_pose(link, timeout=10.0, clock=time.monotonic, sleep=time.sleep):
 
 
 def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> int:
-    if args.gate_from_camera:
+    course_rel = None
+    if args.anchor_camera and not (args.course_relative and args.camera_url):
+        print("REFUSING: --anchor-camera needs --course-relative and --camera-url.")
+        return 2
+    if args.course_relative:
+        if args.gate_ahead is not None or args.gate_from_camera or args.reposition:
+            print("REFUSING: --course-relative places the course from the start pose; no --gate-ahead, "
+                  "--gate-from-camera or --reposition with it.")
+            return 2
+        try:
+            course_name, course_rel = load_relative_course(args.course_relative)
+        except (OSError, ValueError, KeyError) as e:
+            print(f"REFUSING: {e}")
+            return 2
+        manifest_raw, gates = {}, None
+        print(f"[gates] {len(course_rel)} gates of the taped course '{course_name}', placed from the start pose"
+              + (", anchored on the first gate by the camera" if args.anchor_camera else ""))
+    elif args.gate_from_camera:
         if args.gate_ahead is not None or not args.camera_url or args.plan_only or args.reposition:
             print("REFUSING: --gate-from-camera needs --camera-url and a live drone, and no --gate-ahead, "
                   "--plan-only or --reposition.")
@@ -959,7 +1049,50 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
 
     os.makedirs(args.out_dir, exist_ok=True)
     gates_path = args.gates
-    if args.gate_from_camera:
+    if course_rel is not None:
+        floor_z = None
+        if not args.plan_only:
+            item = link.last.get("DISTANCE_SENSOR")
+            if item is not None and clock() - item[0] < 1.0:
+                floor_z = float(start_enu[2]) - item[1].current_distance / 100.0
+                print(f"[course] floor at PX4 z {floor_z:+.2f} m (start {start_enu[2]:+.2f} m, rangefinder "
+                      f"{item[1].current_distance / 100.0:.2f} m)")
+        else:
+            floor_z = 0.0                          # --plan-only: --start z is the height above the floor
+        try:
+            specs = relative_course_specs(course_rel, start_enu, heading_enu, floor_z, args.gate_side)
+        except ValueError as e:
+            print(f"REFUSING: {e}")
+            return 2
+        if args.anchor_camera:
+            try:
+                samples = sample_camera(args.camera_url, sleep)
+            except Exception as e:                # noqa: BLE001 -- any fetch / parse failure refuses
+                print(f"[camera] could not read {args.camera_url}: {e}")
+                print("REFUSING: no camera data for --anchor-camera.")
+                return 2
+            m0, msg = gate_from_camera(samples, start_enu, heading_enu, specs[0]["side"], limits=ANCHOR_LIMITS)
+            print(f"[camera] {msg}")
+            if m0 is None:
+                print("REFUSING: the camera can't measure the first gate. Hover on the start spot facing the "
+                      "course, with the whole first gate in view, then try again.")
+                return 2
+            specs, _, amsg = anchor_course(specs, m0, args.anchor_max_xy, args.anchor_max_z)
+            print(f"[anchor] {amsg}")
+            if specs is None:
+                print("REFUSING: the camera and the taped course disagree. Check the start spot, the drone's "
+                      "heading and the tape measurements.")
+                return 2
+        gates_path = os.path.join(args.out_dir, "test_gates.json")
+        with open(gates_path, "w") as f:
+            json.dump({"yaw_convention": "yaw_deg=0: gate flight direction (+Z) is world +X (ENU); built by "
+                                         "--course-relative from the start pose"
+                                         + (" and anchored by the camera" if args.anchor_camera else ""),
+                       "course_name": course_name, "gates": specs}, f, indent=2)
+        gates = gates_from_manifest(gates_path)
+        for g in specs:
+            print(f"[gates] {g['name']} at ENU ({g['x']:.2f}, {g['y']:.2f}, {g['z']:.2f}), facing {g['yaw_deg']:+.1f} deg")
+    elif args.gate_from_camera:
         samples = []
         for _ in range(15):                       # ~1.5 s of camera frames
             try:
@@ -1093,6 +1226,16 @@ def build_parser():
                     help="REAL DRONE: instead of --gate-ahead, place one gate where the camera measures it "
                          "(--camera-url; corner fixes over ~1.5 s). Refuses if it is <1 or >4 m ahead, >1 m "
                          "to the side or up/down, or turned >30 deg")
+    ap.add_argument("--course-relative", default=None, metavar="JSON",
+                    help="REAL DRONE: a taped course (px4/courses/), gates measured from the start spot and "
+                         "heading; placed from where the drone hovers when the script starts")
+    ap.add_argument("--anchor-camera", action="store_true",
+                    help="--course-relative: measure the first gate with the camera (--camera-url) and shift the "
+                         "whole course onto it; refuse if it disagrees with the tape by more than the limits")
+    ap.add_argument("--anchor-max-xy", type=float, default=0.5,
+                    help="--anchor-camera: largest horizontal shift allowed, m (default 0.5)")
+    ap.add_argument("--anchor-max-z", type=float, default=0.3,
+                    help="--anchor-camera: largest height shift allowed, m (default 0.3)")
     ap.add_argument("--gate-dz", type=float, default=0.0,
                     help="--gate-ahead: gate center height above the hover height, m (default 0)")
     ap.add_argument("--gate-side", type=float, default=0.8636,

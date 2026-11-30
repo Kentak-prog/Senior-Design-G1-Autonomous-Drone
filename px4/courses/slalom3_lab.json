@@ -1,0 +1,9 @@
+{
+  "course_name": "slalom3_lab",
+  "note": "rl/tracks/slalom3_pink36.json's layout (the Isaac 3-gate slalom) measured from the start spot, with the gate centers at the lab stands' height. EDIT to what you tape out: ahead/left from the start spot, height of each gate CENTER above the floor, yaw_deg = how far each gate is turned from the start heading (+ = turned left).",
+  "gates": [
+    {"name": "gate_0", "ahead": 5.16, "left": 0.57, "height": 1.90, "yaw_deg": 7.9, "side": 0.8636},
+    {"name": "gate_1", "ahead": 8.60, "left": -3.25, "height": 1.90, "yaw_deg": -22.1, "side": 0.8636},
+    {"name": "gate_2", "ahead": 13.05, "left": -2.07, "height": 1.90, "yaw_deg": -7.1, "side": 0.8636}
+  ]
+}
