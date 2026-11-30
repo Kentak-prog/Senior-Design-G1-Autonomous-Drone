@@ -27,6 +27,9 @@ being off: face the start heading carefully (tape a line).
 ## Files
 - `slalom3_lab.json`: the Isaac 3-gate slalom (`rl/tracks/slalom3_pink36.json`) layout at the lab stands'
   height (1.9 m). About 16 x 7 m of floor. Edit it to what you actually tape out.
+- `slalom3_lab_70.json`: the same slalom at 70% of the distances (legs 3.2-3.6 m), about 11.6 x 4.7 m of
+  floor. Flight procedure: `slalom3_lab_70_PROCEDURE.md`; floor layout: `slalom3_lab_70_layout.png`;
+  one-command flight: `px4/fly_course_autonomous.sh`.
 
 ## Check the plan before flying (no drone needed)
 ```
