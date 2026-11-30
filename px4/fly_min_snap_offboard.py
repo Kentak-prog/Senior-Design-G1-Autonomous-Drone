@@ -217,6 +217,71 @@ def fetch_camera_gate(url: str, timeout: float = 3.0):
     return data
 
 
+GATE_FROM_CAMERA_LIMITS = {"fwd_min": 1.0, "fwd_max": 4.0, "side": 1.0, "up": 1.0, "angle_deg": 30.0,
+                           "min_frames": 5, "max_spread": 0.10}
+
+
+def gate_from_camera(samples, start_enu, heading_enu: float, side: float = 0.8636, name: str = "gate_0",
+                     max_age_s: float = 2.0, limits=None):
+    """One manifest gate spec placed where the camera measures the gate, from several /latest.json
+    samples (live_gate_test.py --serve-port). Uses corner fixes (yolo+color) only, one per camera frame,
+    and needs >= min_frames of them agreeing within max_spread m (median). Camera frame: x right, y down,
+    z forward; the gate normal (nx, ny, nz, its +Z axis) gives its facing. Assumes the drone hovers level
+    (a 2 deg tilt moves a gate 2 m away by ~7 cm).
+
+    Refuses (None, reason) if the gate is closer than fwd_min or farther than fwd_max ahead, more than
+    `side` m to either side, more than `up` m above or below, or turned more than angle_deg from the
+    drone's heading. Returns (spec, message)."""
+    lim = dict(GATE_FROM_CAMERA_LIMITS, **(limits or {}))
+    per_frame = {}
+    for data in samples:
+        if data is None or data.get("age_s") is None or data["age_s"] > max_age_s:
+            continue
+        dets = [d for d in data.get("detections", []) if d.get("src") == "yolo+color" and d.get("z_m") is not None]
+        if dets:
+            per_frame[data.get("frame")] = min(dets, key=lambda d: d.get("reproj_px", 0.0))
+    dets = list(per_frame.values())
+    if len(dets) < lim["min_frames"]:
+        return None, (f"only {len(dets)} camera frames with a corner fix of the gate (need {lim['min_frames']}): "
+                      f"is the whole gate in view and live_gate_test.py running?")
+    P = np.array([[d["x_m"], d["y_m"], d["z_m"]] for d in dets])
+    med = np.median(P, axis=0)
+    spread = float(np.max(np.abs(P - med)))
+    if spread > lim["max_spread"]:
+        return None, f"the camera's gate fixes disagree by up to {spread:.2f} m (> {lim['max_spread']} m): hold still"
+    fwd, right, up = float(med[2]) + CAMERA_AHEAD_OF_BODY_M, float(med[0]), -float(med[1])
+    have_n = all(k in d for d in dets for k in ("nx", "nz"))
+    if have_n:
+        nx = float(np.median([d["nx"] for d in dets]))
+        nz = float(np.median([d["nz"] for d in dets]))
+        if nz < 0:                                    # normal toward the camera: flip to the flight direction
+            nx, nz = -nx, -nz
+        angle = math.atan2(-nx, nz)                   # + = gate turned to the left (CCW, ENU) of the heading
+    else:
+        angle = 0.0
+    msg = (f"camera places the gate {fwd:.2f} m ahead, {right:+.2f} m right, {up:+.2f} m up, turned "
+           f"{math.degrees(angle):+.1f} deg from the heading ({len(dets)} frames, spread {spread:.2f} m)"
+           + ("" if have_n else "; no gate normal in /latest.json (old live_gate_test.py): assumed square"))
+    bad = []
+    if not lim["fwd_min"] <= fwd <= lim["fwd_max"]:
+        bad.append(f"{fwd:.2f} m ahead (allowed {lim['fwd_min']}-{lim['fwd_max']} m)")
+    if abs(right) > lim["side"]:
+        bad.append(f"{right:+.2f} m to the side (allowed +/-{lim['side']} m)")
+    if abs(up) > lim["up"]:
+        bad.append(f"{up:+.2f} m up (allowed +/-{lim['up']} m)")
+    if abs(math.degrees(angle)) > lim["angle_deg"]:
+        bad.append(f"turned {math.degrees(angle):+.1f} deg (allowed +/-{lim['angle_deg']:.0f} deg)")
+    if bad:
+        return None, msg + ". Outside the limits: " + "; ".join(bad)
+    p = np.asarray(start_enu, dtype=float)
+    h = heading_enu
+    spec = {"name": name,
+            "x": float(p[0] + fwd * math.cos(h) + right * math.sin(h)),
+            "y": float(p[1] + fwd * math.sin(h) - right * math.cos(h)),
+            "z": float(p[2] + up), "yaw_deg": math.degrees(h + angle), "side": float(side)}
+    return spec, msg
+
+
 def camera_check(data, dist: float, dz: float, tol: float, max_age_s: float = 2.0):
     """Compare the camera's newest gate estimate with the gate `dist` m ahead, `dz` m up.
     Returns (ok, message). Uses corner fixes (yolo+color) only: box-only fixes assume a facing
@@ -811,7 +876,14 @@ def wait_for_pose(link, timeout=10.0, clock=time.monotonic, sleep=time.sleep):
 
 
 def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> int:
-    if args.gate_ahead is None:
+    if args.gate_from_camera:
+        if args.gate_ahead is not None or not args.camera_url or args.plan_only or args.reposition:
+            print("REFUSING: --gate-from-camera needs --camera-url and a live drone, and no --gate-ahead, "
+                  "--plan-only or --reposition.")
+            return 2
+        manifest_raw, gates = {}, None
+        print(f"[gates] one real gate, placed where the camera sees it (opening {args.gate_side} m)")
+    elif args.gate_ahead is None:
         with open(args.gates) as f:
             manifest_raw = json.load(f)
         gates = gates_from_manifest(args.gates)
@@ -887,7 +959,30 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
 
     os.makedirs(args.out_dir, exist_ok=True)
     gates_path = args.gates
-    if args.gate_ahead is not None:
+    if args.gate_from_camera:
+        samples = []
+        for _ in range(15):                       # ~1.5 s of camera frames
+            try:
+                samples.append(fetch_camera_gate(args.camera_url))
+            except Exception as e:                # noqa: BLE001 -- any fetch / parse failure refuses
+                print(f"[camera] could not read {args.camera_url}: {e}")
+                print("REFUSING: no camera data for --gate-from-camera.")
+                return 2
+            sleep(0.1)
+        spec, msg = gate_from_camera(samples, start_enu, heading_enu, args.gate_side)
+        print(f"[camera] {msg}")
+        if spec is None:
+            print("REFUSING: --gate-from-camera can't place the gate safely. Hover facing the gate, roughly at "
+                  "its height, 1.5-3 m in front of it, with the whole gate in view, then try again.")
+            return 2
+        gates_path = os.path.join(args.out_dir, "test_gates.json")
+        with open(gates_path, "w") as f:
+            json.dump({"yaw_convention": "yaw_deg=0: gate flight direction (+Z) is world +X (ENU); "
+                                         "placed by --gate-from-camera", "gates": [spec]}, f, indent=2)
+        gates = gates_from_manifest(gates_path)
+        print(f"[gates] gate_0 at ENU ({spec['x']:.2f}, {spec['y']:.2f}, {spec['z']:.2f}), "
+              f"facing {spec['yaw_deg']:+.1f} deg")
+    elif args.gate_ahead is not None:
         spec = gate_ahead(start_enu, heading_enu, args.gate_ahead, args.gate_dz, args.gate_side)
         gates_path = os.path.join(args.out_dir, "test_gates.json")
         with open(gates_path, "w") as f:
@@ -994,6 +1089,10 @@ def build_parser():
     ap.add_argument("--gate-ahead", type=float, default=None, metavar="M",
                     help="REAL DRONE: instead of --gates, one gate M metres straight ahead of where the drone "
                          "hovers (hover on the taped start spot, facing the gate, at its center height)")
+    ap.add_argument("--gate-from-camera", action="store_true",
+                    help="REAL DRONE: instead of --gate-ahead, place one gate where the camera measures it "
+                         "(--camera-url; corner fixes over ~1.5 s). Refuses if it is <1 or >4 m ahead, >1 m "
+                         "to the side or up/down, or turned >30 deg")
     ap.add_argument("--gate-dz", type=float, default=0.0,
                     help="--gate-ahead: gate center height above the hover height, m (default 0)")
     ap.add_argument("--gate-side", type=float, default=0.8636,

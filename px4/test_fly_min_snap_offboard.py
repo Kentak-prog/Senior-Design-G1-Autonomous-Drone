@@ -769,6 +769,79 @@ def test_camera_disagreeing_refuses_before_offboard():
     print("  --camera-url: a disagreeing or unreachable camera refuses before OFFBOARD; a matching one flies  OK")
 
 
+def _cam_frames(n=15, x=-0.46, y=-0.74, z=1.90, nx=-0.16, nz=0.99, jitter=0.01, src="yolo+color", age=0.2):
+    """n /latest.json samples like the real camera's on 2026-11-28 (gate 1.90 m ahead, 0.46 m left,
+    0.74 m up, turned ~9 deg), one new frame each."""
+    rng = np.random.RandomState(3)
+    out = []
+    for k in range(n):
+        j = rng.uniform(-jitter, jitter, 3)
+        out.append({"age_s": age, "frame": 100 + k, "detections": [
+            {"src": src, "range_m": z, "x_m": x + j[0], "y_m": y + j[1], "z_m": z + j[2],
+             "nx": nx, "ny": 0.01, "nz": nz, "reproj_px": 1.0}]})
+    return out
+
+
+def test_gate_from_camera_geometry():
+    h = math.radians(LAB_HEADING_DEG)
+    spec, msg = fms.gate_from_camera(_cam_frames(jitter=0.0), LAB_START, h)
+    assert spec is not None, msg
+    fwd, right, up = 1.90 + fms.CAMERA_AHEAD_OF_BODY_M, -0.46, 0.74
+    want = LAB_START + [fwd * math.cos(h) + right * math.sin(h), fwd * math.sin(h) - right * math.cos(h), up]
+    assert np.allclose([spec["x"], spec["y"], spec["z"]], want, atol=1e-6), (spec, want)
+    angle = math.degrees(math.atan2(0.16, 0.99))
+    assert abs(spec["yaw_deg"] - (LAB_HEADING_DEG + angle)) < 1e-6
+    # the same gate seen from the other side (normal toward the camera) gives the same flight direction
+    spec2, _ = fms.gate_from_camera(_cam_frames(jitter=0.0, nx=0.16, nz=-0.99), LAB_START, h)
+    assert abs(spec2["yaw_deg"] - spec["yaw_deg"]) < 1e-6
+    print(f"  --gate-from-camera: 2026-11-28 camera fix -> gate {fwd:.2f} m ahead, 0.46 m left, 0.74 m up, "
+          f"turned {angle:+.1f} deg  OK")
+
+
+def test_gate_from_camera_refusals():
+    h = math.radians(LAB_HEADING_DEG)
+    cases = {
+        "only 3 camera frames": _cam_frames(n=3),
+        "disagree": _cam_frames(jitter=0.3),
+        "to the side": _cam_frames(x=1.3),
+        "up (allowed": _cam_frames(y=-1.3),
+        "ahead (allowed": _cam_frames(z=0.6),
+        "turned": _cam_frames(nx=-0.7, nz=0.7),
+        "only 0 camera frames": _cam_frames(age=5.0),
+    }
+    for want, frames in cases.items():
+        spec, msg = fms.gate_from_camera(frames, LAB_START, h)
+        assert spec is None and want in msg, (want, msg)
+    assert fms.gate_from_camera(_cam_frames(src="bbox"), LAB_START, h)[0] is None      # box-only: no fix
+    print("  --gate-from-camera refuses: too few frames, disagreeing fixes, >1 m aside/up, <1 m ahead, "
+          ">30 deg turned, stale or box-only  OK")
+
+
+def test_gate_from_camera_flight_against_fake_px4():
+    fake = FakePX4(start_enu=LAB_START, heading_enu_deg=LAB_HEADING_DEG)
+    frames = iter(_cam_frames(n=100))
+    real = fms.fetch_camera_gate
+    try:
+        fms.fetch_camera_gate = lambda url, timeout=3.0: next(frames)
+        extra = ("--yes", "--gate-from-camera", "--camera-url", "http://x/latest.json", "--v-max", "0.5",
+                 "--a-max", "0.5", "--finish-dist", "2", "--max-error", "0.5")
+        (rc, out_dir), log = _quiet(_fly, fake, extra=extra)
+        assert rc == 0, log[-1500:]
+        s = json.load(open(os.path.join(out_dir, "summary.json")))
+        assert s["gates_passed"] and fake.mode == AUTO and fake.sub == fms.PX4_SUB_AUTO_LAND, s
+        (rc, _), log = _quiet(_fly, FakePX4(start_enu=LAB_START, heading_enu_deg=LAB_HEADING_DEG),
+                              extra=("--yes", "--gate-from-camera", "--gate-ahead", "2"))
+        assert rc == 2 and "REFUSING" in log
+        fms.fetch_camera_gate = lambda url, timeout=3.0: _cam_frames(n=1, x=1.5)[0]
+        fake = FakePX4(start_enu=LAB_START, heading_enu_deg=LAB_HEADING_DEG)
+        (rc, _), log = _quiet(_fly, fake, extra=extra)
+        assert rc == 2 and "can't place the gate safely" in log and fake.offboard_commands == 0
+    finally:
+        fms.fetch_camera_gate = real
+    print("  --gate-from-camera against the fake PX4: gate placed from the camera, flown through, landed; "
+          "unsafe placement or bad flags refused before OFFBOARD  OK")
+
+
 def test_gate_ahead_refuses_reposition():
     fake = FakePX4(start_enu=LAB_START, heading_enu_deg=LAB_HEADING_DEG)
     (rc, _), log = _quiet(_fly, fake, extra=(*SINGLE, "--reposition"))

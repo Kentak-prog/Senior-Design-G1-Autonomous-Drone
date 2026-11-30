@@ -218,7 +218,9 @@ class OverlayServer:
             row = {"src": d["src"], "score": round(float(d["score"]), 3)}
             if g is not None:
                 x, y, z = (float(v) for v in g.T_cam_gate[:3, 3])
+                nx, ny, nz = (float(v) for v in g.T_cam_gate[:3, 2])      # gate normal (its +Z axis)
                 row.update(range_m=round(float(g.range_m), 3), x_m=round(x, 3), y_m=round(y, 3), z_m=round(z, 3),
+                           nx=round(nx, 3), ny=round(ny, 3), nz=round(nz, 3),
                            reproj_px=round(float(g.reprojection_error_px), 2))
             out.append(row)
         with self._cond:
