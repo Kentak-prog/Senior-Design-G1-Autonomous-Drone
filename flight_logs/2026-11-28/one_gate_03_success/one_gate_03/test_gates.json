@@ -1,0 +1,13 @@
+{
+  "yaw_convention": "yaw_deg=0: gate flight direction (+Z) is world +X (ENU); placed by --gate-from-camera",
+  "gates": [
+    {
+      "name": "gate_0",
+      "x": 2.6293509343199495,
+      "y": -1.0299485584985515,
+      "z": 1.9397455892562867,
+      "yaw_deg": -22.51806453128238,
+      "side": 0.8636
+    }
+  ]
+}

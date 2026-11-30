@@ -1,0 +1,29 @@
+{
+  "gates_passed": true,
+  "crossings": [
+    "gate_0: t= 9.97s  offset=(-0.01, -0.00) m  frame margin 0.42 m  angle  8.0 deg  speed 0.34 m/s"
+  ],
+  "err_mean_m": 0.062238150481911,
+  "err_max_m": 0.16100961306371303,
+  "samples": 835,
+  "sim_speed_ratio": 0.9215885169497494,
+  "status": "completed",
+  "handoff": {
+    "confirmed": true,
+    "message": "PX4 confirmed Auto.Land after 0.08 s"
+  },
+  "start_enu": [
+    0.1491824984550476,
+    -0.03132098540663719,
+    1.8437455892562866
+  ],
+  "heading_enu_deg": -32.241575802254026,
+  "plan_duration_s": 16.683297391831513,
+  "plan_peak_speed": 0.3999999573236339,
+  "plan_peak_accel": 0.12648845831604444,
+  "v_max": 0.4,
+  "a_max": 0.5,
+  "rate_hz": 50.0,
+  "time_scale": 1.0,
+  "reposition_m": null
+}

@@ -1,0 +1,13 @@
+{
+  "yaw_convention": "yaw_deg=0: gate flight direction (+Z) is world +X (ENU); built by --gate-ahead from the start pose",
+  "gates": [
+    {
+      "name": "gate_0",
+      "x": 2.250039816040159,
+      "y": -1.6526912676580077,
+      "z": 1.1635370254516602,
+      "yaw_deg": -36.81676435740873,
+      "side": 0.8636
+    }
+  ]
+}

@@ -44,3 +44,7 @@ flight_logs/**/raw_jpg/
 flight_logs/**/*.mp4
 # 2026-11-03 hover PX4 logs (57 MB): kept locally for px4/test_baro_check.py, not committed
 flight_logs/2026-11-03/px4_logs/*.ulg
+# 2026-11-28 PX4 logs over 10 MB (kept locally, not committed): long hover sessions
+flight_logs/2026-11-28/one_gate_03_success/px4_logs/21_19_59.ulg
+flight_logs/2026-11-28/px4_logs_clock_reset/20_56_49.ulg
+flight_logs/2026-11-28/px4_logs_clock_reset/20_58_59.ulg
