@@ -221,8 +221,18 @@ GATE_FROM_CAMERA_LIMITS = {"fwd_min": 1.0, "fwd_max": 4.0, "side": 1.0, "up": 1.
                            "min_frames": 5, "max_spread": 0.10}
 
 
+def expected_in_camera(spec, start_enu, heading_enu: float):
+    """Where a gate spec (ENU) should appear in the camera (x right, y down, z forward) for a level drone at
+    start_enu facing heading_enu. Inverse of gate_from_camera's placement."""
+    p = np.asarray(start_enu, dtype=float)
+    dx, dy = spec["x"] - p[0], spec["y"] - p[1]
+    c, s = math.cos(heading_enu), math.sin(heading_enu)
+    fwd, left = dx * c + dy * s, -dx * s + dy * c
+    return np.array([-left, -(spec["z"] - p[2]), fwd - CAMERA_AHEAD_OF_BODY_M])
+
+
 def gate_from_camera(samples, start_enu, heading_enu: float, side: float = 0.8636, name: str = "gate_0",
-                     max_age_s: float = 2.0, limits=None):
+                     max_age_s: float = 2.0, limits=None, expect=None, assoc_radius: float = 1.5):
     """One manifest gate spec placed where the camera measures the gate, from several /latest.json
     samples (live_gate_test.py --serve-port). Uses corner fixes (yolo+color) only, one per camera frame,
     and needs >= min_frames of them agreeing within max_spread m (median). Camera frame: x right, y down,
@@ -231,19 +241,32 @@ def gate_from_camera(samples, start_enu, heading_enu: float, side: float = 0.863
 
     Refuses (None, reason) if the gate is closer than fwd_min or farther than fwd_max ahead, more than
     `side` m to either side, more than `up` m above or below, or turned more than angle_deg from the
-    drone's heading. Returns (spec, message)."""
+    drone's heading. Returns (spec, message).
+
+    WHICH GATE (2026-11-30 sim rehearsal): with more than one gate in view, each frame uses the fix nearest
+    `expect` (the gate's expected camera-frame position, see expected_in_camera) and ignores fixes more than
+    assoc_radius m from it; without `expect`, the NEAREST gate (smallest z). Before, the lowest-reprojection
+    fix won, so frames mixed gate_0 and gate_1 and the anchor refused (fixes 2.71 m apart)."""
     lim = dict(GATE_FROM_CAMERA_LIMITS, **(limits or {}))
     per_frame = {}
     for data in samples:
         if data is None or data.get("age_s") is None or data["age_s"] > max_age_s:
             continue
         dets = [d for d in data.get("detections", []) if d.get("src") == "yolo+color" and d.get("z_m") is not None]
+        if expect is not None:
+            e = np.asarray(expect, dtype=float)
+            dist = {id(d): float(np.linalg.norm(np.array([d["x_m"], d["y_m"], d["z_m"]]) - e)) for d in dets}
+            dets = [d for d in dets if dist[id(d)] <= assoc_radius]
+            key = (lambda d: dist[id(d)])
+        else:
+            key = (lambda d: d["z_m"])
         if dets:
-            per_frame[data.get("frame")] = min(dets, key=lambda d: d.get("reproj_px", 0.0))
+            per_frame[data.get("frame")] = min(dets, key=key)
     dets = list(per_frame.values())
     if len(dets) < lim["min_frames"]:
-        return None, (f"only {len(dets)} camera frames with a corner fix of the gate (need {lim['min_frames']}): "
-                      f"is the whole gate in view and live_gate_test.py running?")
+        return None, (f"only {len(dets)} camera frames with a corner fix of the gate"
+                      + (f" within {assoc_radius} m of where the tape puts it" if expect is not None else "")
+                      + f" (need {lim['min_frames']}): is the whole gate in view and live_gate_test.py running?")
     P = np.array([[d["x_m"], d["y_m"], d["z_m"]] for d in dets])
     med = np.median(P, axis=0)
     spread = float(np.max(np.abs(P - med)))
@@ -1071,7 +1094,8 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
                 print(f"[camera] could not read {args.camera_url}: {e}")
                 print("REFUSING: no camera data for --anchor-camera.")
                 return 2
-            m0, msg = gate_from_camera(samples, start_enu, heading_enu, specs[0]["side"], limits=ANCHOR_LIMITS)
+            m0, msg = gate_from_camera(samples, start_enu, heading_enu, specs[0]["side"], limits=ANCHOR_LIMITS,
+                                       expect=expected_in_camera(specs[0], start_enu, heading_enu))
             print(f"[camera] {msg}")
             if m0 is None:
                 print("REFUSING: the camera can't measure the first gate. Hover on the start spot facing the "

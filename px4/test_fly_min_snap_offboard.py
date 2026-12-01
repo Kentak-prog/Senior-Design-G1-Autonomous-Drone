@@ -926,6 +926,34 @@ def test_course_relative_anchored_flight_against_fake_px4():
           "both gates passed, landed; 0.9 m disagreement refused before OFFBOARD  OK")
 
 
+def test_anchor_with_two_gates_in_view():
+    """2026-11-30 sim rehearsal: from the start spot gate_1 is in view too. The anchor must lock onto the
+    fix nearest the taped gate_0 (it used to take the lowest-reprojection fix and mix the two gates)."""
+    h = math.radians(LAB_HEADING_DEG)
+    specs = fms.relative_course_specs(COURSE2["gates"], LAB_START, h, floor_z=-0.02)
+    real_g0 = dict(specs[0], x=specs[0]["x"] + 0.15)
+    f0 = _frames_for_gate(real_g0, LAB_START, LAB_HEADING_DEG, n=12)
+    f1 = _frames_for_gate(specs[1], LAB_START, LAB_HEADING_DEG, n=12)
+    mixed = []
+    for k, (a, b) in enumerate(zip(f0, f1)):
+        d0, d1 = dict(a["detections"][0]), dict(b["detections"][0])
+        d0["reproj_px"], d1["reproj_px"] = (2.0, 0.5) if k % 2 else (0.5, 2.0)   # gate_1 "better" half the time
+        mixed.append({"age_s": 0.2, "frame": 500 + k, "detections": [d1, d0]})
+    m0, msg = fms.gate_from_camera(mixed, LAB_START, h, limits=fms.ANCHOR_LIMITS,
+                                   expect=fms.expected_in_camera(specs[0], LAB_START, h))
+    assert m0 is not None, msg
+    assert abs(m0["x"] - real_g0["x"]) < 0.03 and abs(m0["y"] - real_g0["y"]) < 0.03, (m0, real_g0)
+    near, msg = fms.gate_from_camera(mixed, LAB_START, h, limits=fms.ANCHOR_LIMITS)      # no tape: nearest
+    assert near is not None and abs(near["x"] - real_g0["x"]) < 0.03, msg
+    far = fms.expected_in_camera(dict(specs[0], y=specs[0]["y"] + 3.0), LAB_START, h)     # tape far off (no gate there)
+    none, msg = fms.gate_from_camera(mixed, LAB_START, h, limits=fms.ANCHOR_LIMITS, expect=far)
+    assert none is None and "where the tape puts it" in msg, msg
+    e = fms.expected_in_camera(specs[0], LAB_START, h)
+    assert abs(e[2] - (math.hypot(specs[0]["x"] - LAB_START[0], specs[0]["y"] - LAB_START[1]) * math.cos(
+        math.atan2(specs[0]["y"] - LAB_START[1], specs[0]["x"] - LAB_START[0]) - h) - fms.CAMERA_AHEAD_OF_BODY_M)) < 1e-9
+    print("  two gates in view: anchor locks onto the taped gate_0, no-tape picks the nearest, far tape refuses  OK")
+
+
 def test_slalom3_lab_plan_only():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "courses", "slalom3_lab.json")
     out = os.path.join(tempfile.mkdtemp(), "plan")
