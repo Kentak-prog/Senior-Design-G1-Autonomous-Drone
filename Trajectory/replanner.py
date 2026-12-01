@@ -115,7 +115,7 @@ class Replanner:
                  laps=1, close_loop=True, horizon_gates=5, extend_at=2,
                  commit_dist=1.5, pos_tol=0.10, pos_tol_frac=0.02, ang_tol_deg=5.0, min_interval=0.2,
                  replan=True, search_yaw_rate=0.5, miss_timeout=2.0, verbose=True, fail_backoff=1.0,
-                 yaw_mode="velocity"):
+                 yaw_mode="velocity", standoff=1.0, finish_dist=4.0):
         self.map = gate_map
         self.v_max, self.a_max, self.m = v_max, a_max, m
         self.laps, self.close_loop = laps, close_loop
@@ -131,6 +131,7 @@ class Replanner:
             raise ValueError(f"unknown yaw_mode {yaw_mode!r} (use 'velocity' or 'next_gate')")
         self.yaw_mode = yaw_mode            # next_gate: look at the next gate (keeps gates in the camera)
         self.verbose = verbose
+        self.standoff, self.finish_dist = standoff, finish_dist     # plan_gate_trajectory's (defaults unchanged)
 
         self.plans = []
         self.hold = HoldReference(start_pos, start_yaw, None, yaw_rate=search_yaw_rate)   # t0 = first use
@@ -352,6 +353,7 @@ class Replanner:
         moving = any(np.linalg.norm(v) > 1e-6 for v in ss.values())
         try:
             traj, wps = plan_gate_trajectory(gates, start, v_max=self.v_max, a_max=self.a_max,
+                                             standoff=self.standoff, finish_dist=self.finish_dist,
                                              verbose=False, start_state=ss if moving else None,
                                              obstacle_gates=obstacles,
                                              segment_times_hint=self._timing_hint(t))

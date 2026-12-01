@@ -447,6 +447,133 @@ class Setpoints:
                 "yaw_ned": yaw_enu_to_ned(yaw_enu)}
 
 
+class ReplanFollower:
+    """Setpoints for OffboardRun from course_replan.CourseReplanner while it keeps replanning (--replan).
+
+    Trajectory time tau = time_scale x (wall seconds since the trajectory phase started); the first plan
+    starts at tau = 0. The control loop (setpoint(), 50 Hz) logs the drone's pose and returns the current
+    plan's setpoint at tau. The slow part runs in a BACKGROUND THREAD (threaded=True, the default): every
+    cam_period_s it reads the camera's newest gate fixes and fuses them with the pose at the image time
+    (now - age_s), and it runs the replanner, which takes 0.1-0.5 s per replan on a laptop and more on the
+    VOXL 2. The control loop never waits for it. PLANNING AHEAD: each replan starts from where the current
+    plan will be lead_s later (tau + lead), and the control loop keeps flying the current plan until the new
+    one's start time, where the two agree exactly, so a swap never jumps the setpoint even though the
+    replan took time. lead_s adapts to 1.5x the slowest recent replan (0.4-2.5 s of trajectory time); a
+    replan slower than its lead is still used (its start is then in the past, a small jump).
+    threaded=False (--replan-sync) does the same work inside the control loop: deterministic, for tests
+    and simulators with a fake clock."""
+
+    def __init__(self, course, link, camera_url=None, time_scale=1.0, cam_period_s=0.1, clock=time.monotonic,
+                 threaded=True, sleep=time.sleep):
+        import threading
+        from course_replan import PoseHistory
+        self.course, self.v, self.url = course, link, camera_url
+        self.time_scale, self.cam_period, self.clock = time_scale, cam_period_s, clock
+        self.threaded, self._sleep = threaded, sleep
+        self.lead = 0.6 if threaded else 0.0          # trajectory seconds ahead each replan starts
+        self.n_late = 0                               # replans that finished after their start time
+        self.hist = PoseHistory()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+        self._est = None
+        self.t_eng = None
+        self.t_cam = -1e9
+        self.plan = None
+        self._sp = None
+        self.n_cam_reads = self.n_cam_errors = 0
+        self.worker_error = None
+
+    def engage(self):
+        """The trajectory phase starts now: the prepared (first) plan starts at tau = 0."""
+        self.t_eng = self.clock()
+        self.plan = self.course.replanner.plans[-1]
+        self.plan.t0 = 0.0
+        self.course.replanner._last_plan_t = 0.0
+        self._sp = Setpoints(self.plan.traj, self.plan.ref)
+        if self.threaded:
+            import threading
+            self._thread = threading.Thread(target=self._work, name="replan", daemon=True)
+            self._thread.start()
+
+    def tau(self):
+        return self.time_scale * (self.clock() - self.t_eng)
+
+    # -- the slow part (worker thread, or inline with threaded=False)
+    def _camera(self, now):
+        if not self.url or now - self.t_cam < self.cam_period:
+            return
+        self.t_cam = now
+        try:
+            data = fetch_camera_gate(self.url, timeout=0.2)
+        except Exception:                     # noqa: BLE001 -- a lost camera read just means no correction
+            self.n_cam_errors += 1
+            return
+        self.n_cam_reads += 1
+        age = data.get("age_s") if isinstance(data, dict) else None
+        if age is None or age > 1.0:
+            return
+        t_img = now - float(age)
+        with self._lock:
+            pose = self.hist.at(t_img)
+        self.course.add_fixes(self.time_scale * (t_img - self.t_eng), data, pose)
+
+    def _step_slow(self):
+        now = self.clock()
+        self._camera(now)
+        with self._lock:
+            est = None if self._est is None else self._est.copy()
+        if est is not None:
+            n = len(self.course.replans)
+            t_start = self.time_scale * (now - self.t_eng) + self.lead
+            self.course.update(t_start, est)
+            if self.threaded and len(self.course.replans) > n:
+                ms = self.course.replans[-1][2]
+                if self.tau() > t_start:
+                    self.n_late += 1
+                recent = [m for _, _, m in self.course.replans[-5:] if m == m]
+                self.lead = min(2.5, max(0.4, 1.5 * self.time_scale * max(recent) / 1000.0))
+
+    def _work(self):
+        try:
+            while not self._stop.is_set():
+                self._step_slow()
+                self._sleep(0.02)
+        except Exception as e:                # noqa: BLE001 -- keep flying the last plan, report it
+            self.worker_error = f"{type(e).__name__}: {e}"
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+    # -- the control loop
+    def setpoint(self, _t_phase):
+        now = self.clock()
+        if self.v.pos_ned is not None:
+            with self._lock:
+                self.hist.add(now, self.v.pos_ned, getattr(self.v, "roll", 0.0), getattr(self.v, "pitch", 0.0),
+                              self.v.yaw if self.v.yaw is not None else 0.0)
+                self._est = ned_to_enu(self.v.pos_ned)
+            if not self.threaded:
+                self._step_slow()
+        plans = self.course.replanner.plans
+        tau = self.tau()
+        if plans and plans[-1] is not self.plan and tau >= plans[-1].t0:   # switch only at the new plan's start
+            self.plan = plans[-1]
+            self._sp = Setpoints(self.plan.traj, self.plan.ref)
+        return self._sp.at(tau - self.plan.t0)
+
+    def done(self):
+        tau = self.tau()
+        latest = self.course.replanner.plans[-1]
+        return tau >= latest.t0 and (self.course.finished(tau) or tau > latest.end_time() + 2.0)
+
+    def end_setpoint(self):
+        self.stop()
+        return self._sp.at(self._sp.duration)
+
+
 def crossing_report(times, pos_enu, vel_enu, gates):
     """(all_passed, lines) for a path against gates, like simulate_min_snap.report_crossings."""
     lines, ok = [], True
@@ -560,6 +687,7 @@ class PX4Link(Vehicle):
         self.vel_ned = None
         self.last_pos_time = None
         self.sub_mode = None
+        self.roll = self.pitch = 0.0      # from ATTITUDE (the --replan camera geometry needs the tilt)
         self.clock = clock
         self.last = {}        # newest message of every type from the autopilot: {type: (receive time, msg)}
         self.params = {}      # PARAM_VALUE replies, decoded (preflight.py reads these)
@@ -580,6 +708,8 @@ class PX4Link(Vehicle):
                 self.last_pos_time = self.clock()
             elif t == "ATTITUDE":
                 self.yaw = float(msg.yaw)
+                self.roll = float(getattr(msg, "roll", 0.0))
+                self.pitch = float(getattr(msg, "pitch", 0.0))
             elif (t == "HEARTBEAT" and msg.get_srcSystem() == self.m.target_system
                   and msg.autopilot == MAV_AUTOPILOT_PX4):
                 # Only the flight controller's heartbeat carries the real
@@ -678,8 +808,9 @@ class OffboardRun:
 
     def __init__(self, link: PX4Link, setpoints: Setpoints, rate_hz=50.0, hover_s=3.0,
                  max_error=1.5, stale_s=0.5, time_scale=1.0, reposition_speed=None,
-                 settle_tol=0.15, settle_timeout=20.0, baro=True, max_accel=None, end="land",
+                 settle_tol=0.15, settle_timeout=20.0, baro=True, max_accel=None, end="land", replan=None,
                  clock=time.monotonic, sleep=time.sleep, out=print):
+        self.replan = replan            # ReplanFollower (--replan) or None (fly self.sp as planned)
         self.end = end                  # after a COMPLETED run: "land" (AUTO.LAND) or "hold" (AUTO.LOITER)
         import baro_check
         import accel_check
@@ -879,18 +1010,29 @@ class OffboardRun:
 
             wall_s = self.sp.duration / self.time_scale
             self.out(f"flying the min-snap trajectory ({self.sp.duration:.2f} s of trajectory time, "
-                     f"time scale {self.time_scale:g} -> {wall_s:.1f} s wall) ...")
+                     f"time scale {self.time_scale:g} -> {wall_s:.1f} s wall)"
+                     + (", replanning from the camera" if self.replan is not None else "") + " ...")
 
-            def follow(t):
-                # Position advances at the sim's pace; vel/acc feed-forward stay in sim units.
-                s = self.sp.at(self.time_scale * t)
-                return s["pos_enu"], s["vel_enu"], s["acc_enu"], s["yaw_enu"], TYPE_MASK_POS_VEL_ACC_YAW
+            if self.replan is not None:
+                self.replan.engage()
 
-            _, reason = self._stream("trajectory", wall_s, follow, check=self._trajectory_check)
+                def follow(t):
+                    s = self.replan.setpoint(t)
+                    return s["pos_enu"], s["vel_enu"], s["acc_enu"], s["yaw_enu"], TYPE_MASK_POS_VEL_ACC_YAW
+
+                _, reason = self._stream("trajectory", 10.0 * wall_s + 60.0, follow, until=self.replan.done,
+                                         check=self._trajectory_check)
+            else:
+                def follow(t):
+                    # Position advances at the sim's pace; vel/acc feed-forward stay in sim units.
+                    s = self.sp.at(self.time_scale * t)
+                    return s["pos_enu"], s["vel_enu"], s["acc_enu"], s["yaw_enu"], TYPE_MASK_POS_VEL_ACC_YAW
+
+                _, reason = self._stream("trajectory", wall_s, follow, check=self._trajectory_check)
             if reason:
                 return self._abort(reason)
 
-            end = self.sp.at(self.sp.duration)
+            end = self.replan.end_setpoint() if self.replan is not None else self.sp.at(self.sp.duration)
             self.out(f"holding the end point {self.hover_s:.1f} s ...")
             _, reason = self._stream("end_hold", self.hover_s, self._hold(end["pos_enu"], end["yaw_enu"]),
                                      check=self._offboard_and_baro_check("during the end hold"))
@@ -903,6 +1045,8 @@ class OffboardRun:
             self.out("\nCtrl-C")
             return self.status
         finally:
+            if self.replan is not None:
+                self.replan.stop()
             self.handoff = self._hand_off()
 
     def _hand_off(self):
@@ -973,6 +1117,9 @@ def wait_for_pose(link, timeout=10.0, clock=time.monotonic, sleep=time.sleep):
 
 def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> int:
     course_rel = None
+    if args.replan and not args.course_relative:
+        print("REFUSING: --replan needs --course-relative (and --camera-url to correct anything).")
+        return 2
     if args.anchor_camera and not (args.course_relative and args.camera_url):
         print("REFUSING: --anchor-camera needs --course-relative and --camera-url.")
         return 2
@@ -1170,8 +1317,23 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
                   f"the gates were spawned; check the plan below before flying.")
 
     # ---- plan ----
-    traj, wps, ref = plan_course(gates, start_enu, heading_enu, args.v_max, args.a_max, yaw_mode=args.yaw_mode,
-                                 standoff=args.standoff, finish_dist=args.finish_dist)
+    course = None
+    if args.replan:
+        import course_replan
+        course = course_replan.CourseReplanner(specs, start_enu, heading_enu, args.v_max, args.a_max,
+                                               standoff=args.standoff, finish_dist=args.finish_dist,
+                                               yaw_mode=args.yaw_mode, cap_m=args.replan_cap)
+        first = course.first_plan(0.0, start_enu)
+        if first is None:
+            print("REFUSING: the replanner made no plan.")
+            return 2
+        traj, wps, ref = first.traj, first.wps, first.ref
+        print(f"[replan] in-flight replanning ON: camera fixes within {args.replan_cap} m of a taped gate and "
+              f"6 m of the drone correct the course; replans from the current setpoint, none in the last 1 m "
+              f"before a gate")
+    else:
+        traj, wps, ref = plan_course(gates, start_enu, heading_enu, args.v_max, args.a_max, yaw_mode=args.yaw_mode,
+                                     standoff=args.standoff, finish_dist=args.finish_dist)
     sp = Setpoints(traj, ref)
     v_pk, a_pk = plan_peaks(traj)
     print(f"[plan] {len(wps)} waypoints, {traj.n_seg} segments, {traj.duration:.2f} s, "
@@ -1207,6 +1369,9 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
                          baro=not args.no_baro_check,
                          max_accel=args.max_accel if args.max_accel is not None else args.a_max + 3.0,
                          end=args.end,
+                         replan=ReplanFollower(course, link, args.camera_url, args.time_scale, clock=clock,
+                                               threaded=not args.replan_sync)
+                         if course is not None else None,
                          clock=clock, sleep=sleep)
     print(f"[failsafe] cancel and LAND if the velocity changes faster than {runner.accel.max_accel:.1f} m/s^2 "
           f"for {runner.accel.sustain:.1f} s")
@@ -1222,6 +1387,23 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
                     "plan_peak_speed": v_pk, "plan_peak_accel": a_pk,
                     "v_max": args.v_max, "a_max": args.a_max, "rate_hz": args.rate,
                     "time_scale": args.time_scale, "reposition_m": reposition_m})
+    if course is not None:
+        f = runner.replan
+        summary["replan"] = {
+            "plans": [{"tau": round(t, 2), "reason": r, "ms": round(ms, 1)} for t, r, ms in course.replans],
+            "gate_shift_m": {n: [round(float(v), 3) for v in off] for n, off, _ in course.gate_offsets()},
+            "gate_sightings": {n: int(k) for n, _, k in course.gate_offsets()},
+            "fixes_used": course.n_used, "fixes_too_far": course.n_far, "fixes_off_course": course.n_off_course,
+            "camera_reads": f.n_cam_reads, "camera_errors": f.n_cam_errors, "worker_error": f.worker_error,
+            "replans_late": f.n_late, "final_lead_s": round(f.lead, 2),
+            "passes": [(round(t, 2), how) for t, _, _, how in course.replanner.passes]}
+        ms = [m for _, _, m in course.replans[1:]]
+        print(f"[replan] {len(course.replans) - 1} in-flight replans" +
+              (f", {np.median(ms):.0f} ms median / {max(ms):.0f} ms max" if ms else "") +
+              f"; {course.n_used} camera fixes used ({course.n_off_course} off-course, {course.n_far} too far)")
+        for n, off, k in course.gate_offsets():
+            print(f"[replan] {n}: moved {np.linalg.norm(off):.2f} m from the plan's start position "
+                  f"({k} sightings)")
     with open(os.path.join(args.out_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
     print("[flight] FLOWN path vs TRUE gates:")
@@ -1256,6 +1438,14 @@ def build_parser():
     ap.add_argument("--anchor-camera", action="store_true",
                     help="--course-relative: measure the first gate with the camera (--camera-url) and shift the "
                          "whole course onto it; refuse if it disagrees with the tape by more than the limits")
+    ap.add_argument("--replan", action="store_true",
+                    help="--course-relative: keep correcting the gates from the camera (--camera-url) and replan the "
+                         "min-snap path in flight (px4/course_replan.py)")
+    ap.add_argument("--replan-sync", action="store_true",
+                    help="--replan: replan inside the control loop instead of a background thread (tests and "
+                         "simulators with a fake clock; on the drone a replan would freeze the setpoints)")
+    ap.add_argument("--replan-cap", type=float, default=0.5,
+                    help="--replan: a gate may move at most this far from its planned position, m (default 0.5)")
     ap.add_argument("--anchor-max-xy", type=float, default=0.5,
                     help="--anchor-camera: largest horizontal shift allowed, m (default 0.5)")
     ap.add_argument("--anchor-max-z", type=float, default=0.3,

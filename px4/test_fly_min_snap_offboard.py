@@ -129,6 +129,13 @@ class FakePX4:
         # A real, sudden velocity change (hit, motor problem): kick_at s into OFFBOARD the drone stops
         # following PX4 and accelerates at kick_accel m/s^2 along north for kick_s; then control resumes.
         self.kick_at, self.kick_accel, self.kick_s = None, 0.0, 0.5
+        # Optical-flow-like drift: while in OFFBOARD the ESTIMATE slides away from the truth at drift_rate
+        # (ENU m/s). PX4 reports and controls on the estimate; self.pos stays the truth. truth_log keeps the
+        # true path (time, ENU) every 0.02 s for scoring.
+        self.drift_rate = np.zeros(3)
+        self.drift = np.zeros(3)
+        self.truth_log = []
+        self._next_truth = self.now
         self.queue = []
         self.next_pos_msg = self.now
         self.next_hb = self.now
@@ -160,23 +167,32 @@ class FakePX4:
             self.vel = self.vel + np.array([self.kick_accel * h, 0.0, 0.0])
         elif in_off and self.sp is not None and not frozen:
             p_sp, v_ff, yaw = self.sp
-            self.vel = v_ff + self.gain * (p_sp - self.pos)
+            self.vel = v_ff + self.gain * (p_sp - self._est_ned())
             self.yaw = yaw
         else:
             self.vel = np.zeros(3)
         self.pos = self.pos + self.vel * h * self.rtf
+        if in_off and np.any(self.drift_rate):
+            self.drift = self.drift + self.drift_rate * h
+        if self.now >= self._next_truth:
+            self.truth_log.append((self.now, fms.ned_to_enu(self.pos).copy()))
+            self._next_truth = self.now + 0.02
         if not in_off and self.z_drift:
             self.pos[2] -= self.z_drift * h            # NED: the estimate creeps "up" (barometer warm-up)
         if in_off and self.runaway_rate:
             self.true_offset += self.runaway_rate * h  # truth climbs away from what PX4 believes
 
+    def _est_ned(self):
+        return self.pos + fms.enu_to_ned(self.drift)
+
     # pymavlink master API ----------------------------------------------
     def recv_match(self, blocking=False):
         if not self.queue:
             if self.now >= self.next_pos_msg:
-                self.queue.append(_Msg("LOCAL_POSITION_NED", x=self.pos[0], y=self.pos[1], z=self.pos[2],
+                est = self._est_ned()
+                self.queue.append(_Msg("LOCAL_POSITION_NED", x=est[0], y=est[1], z=est[2],
                                        vx=self.vel[0], vy=self.vel[1], vz=self.vel[2]))
-                self.queue.append(_Msg("ATTITUDE", yaw=self.yaw))
+                self.queue.append(_Msg("ATTITUDE", yaw=self.yaw, roll=0.0, pitch=0.0))
                 self.next_pos_msg = self.now + 0.02
             if self.now >= self.next_hb:
                 self.queue.append(_Msg("HEARTBEAT", autopilot=fms.MAV_AUTOPILOT_PX4,
@@ -963,6 +979,169 @@ def test_slalom3_lab_plan_only():
     rc, log = _quiet(fms.run, args)
     assert rc == 0 and "slalom3_lab" in log, log[-1500:]
     print("  courses/slalom3_lab.json: --plan-only plans through all 3 gates  OK")
+
+
+# --------------------------------------------------------------------------
+# In-flight replanning (--replan, px4/course_replan.py)
+# --------------------------------------------------------------------------
+
+import course_replan  # noqa: E402
+
+SLALOM70_UP = {"course_name": "slalom70_up", "gates": [
+    {"name": "gate_0", "ahead": 3.61, "left": 0.40, "up": 0.0, "yaw_deg": 7.9},
+    {"name": "gate_1", "ahead": 6.02, "left": -2.28, "up": 0.0, "yaw_deg": -22.1},
+    {"name": "gate_2", "ahead": 9.14, "left": -1.45, "up": 0.165, "yaw_deg": -7.1}]}
+
+
+def test_camera_fix_to_enu_geometry():
+    h = math.radians(LAB_HEADING_DEG)
+    spec = {"x": LAB_START[0] + 3.0, "y": LAB_START[1] + 1.0, "z": LAB_START[2] + 0.3, "yaw_deg": 40.0}
+    e = fms.expected_in_camera(spec, LAB_START, h)
+    det = {"x_m": e[0], "y_m": e[1], "z_m": e[2], "nx": -math.sin(math.radians(40.0) - h), "ny": 0.0,
+           "nz": math.cos(math.radians(40.0) - h)}
+    c, n, rng = course_replan.camera_fix_to_enu(det, fms.enu_to_ned(LAB_START), 0.0, 0.0, fms.yaw_enu_to_ned(h))
+    assert np.allclose(c, [spec["x"], spec["y"], spec["z"]], atol=1e-9), (c, spec)
+    assert abs(math.degrees(math.atan2(n[1], n[0])) - 40.0) < 1e-6 and abs(rng - np.linalg.norm(e)) < 1e-12
+    # pitched 10 deg nose-down: a point straight ahead of the lens is below and ahead of the drone
+    c, _, _ = course_replan.camera_fix_to_enu({"x_m": 0.0, "y_m": 0.0, "z_m": 2.0}, np.zeros(3), 0.0,
+                                              math.radians(-10.0), 0.0)
+    assert abs(c[2] - (-2.071 * math.sin(math.radians(10.0)))) < 1e-3 and c[1] > 2.0
+    print("  camera fix -> PX4 frame: inverse of the anchor's geometry (level), and tilt applied  OK")
+
+
+def _sim_camera(fake, true_specs, fov_deg=45.0, max_range=6.0):
+    """/latest.json from the drone's TRUE pose: corner fixes of every true gate in view."""
+    state = {"frame": 0}
+
+    def fetch(url, timeout=3.0):
+        state["frame"] += 1
+        pos = fms.ned_to_enu(fake.pos)
+        h = fms.yaw_ned_to_enu(fake.yaw)
+        dets = []
+        for g in true_specs:
+            e = fms.expected_in_camera(g, pos, h)
+            if e[2] < 0.5 or np.linalg.norm(e) > max_range or abs(math.degrees(math.atan2(e[0], e[2]))) > fov_deg:
+                continue
+            a = math.radians(g["yaw_deg"]) - h
+            dets.append({"src": "yolo+color", "range_m": float(np.linalg.norm(e)), "x_m": float(e[0]),
+                         "y_m": float(e[1]), "z_m": float(e[2]), "nx": -math.sin(a), "ny": 0.0,
+                         "nz": math.cos(a), "reproj_px": 1.0})
+        return {"age_s": 0.05, "frame": state["frame"], "detections": dets}
+    return fetch
+
+
+def _true_crossings(truth_log, specs):
+    """[(gate, lateral offset m, inside the opening)] where the TRUE path crosses each gate's plane."""
+    t = np.array([a for a, _ in truth_log])
+    p = np.array([b for _, b in truth_log])
+    out = []
+    for g in specs:
+        c = np.array([g["x"], g["y"], g["z"]])
+        yaw = math.radians(g["yaw_deg"])
+        n = np.array([math.cos(yaw), math.sin(yaw), 0.0])
+        s_ = (p - c) @ n
+        k = np.where((s_[:-1] < 0) & (s_[1:] >= 0))[0]
+        if not len(k):
+            out.append((g["name"], None, False))
+            continue
+        i = k[0]
+        f = -s_[i] / (s_[i + 1] - s_[i])
+        q = p[i] + f * (p[i + 1] - p[i])
+        lat = float(np.linalg.norm((q - c) - ((q - c) @ n) * n))
+        out.append((g["name"], lat, lat < g.get("side", 0.8636) / 2))
+    return out
+
+
+def _fly_drifting(replan, drift_enu):
+    fake = FakePX4(start_enu=LAB_START, heading_enu_deg=LAB_HEADING_DEG)
+    fake.drift_rate = np.asarray(drift_enu, dtype=float)
+    path = _course_file(SLALOM70_UP)
+    specs = fms.relative_course_specs(SLALOM70_UP["gates"], LAB_START, math.radians(LAB_HEADING_DEG))
+    real = fms.fetch_camera_gate
+    try:
+        fms.fetch_camera_gate = _sim_camera(fake, specs)
+        extra = ["--yes", "--course-relative", path, "--yaw-mode", "next_gate", "--v-max", "0.4", "--a-max", "0.5",
+                 "--finish-dist", "1.5", "--max-error", "0.7", "--camera-url", "http://x/latest.json"]
+        if replan:
+            extra += ["--replan", "--replan-sync"]                  # deterministic on the fake clock
+        (rc, out_dir), log = _quiet(_fly, fake, extra=tuple(extra))
+    finally:
+        fms.fetch_camera_gate = real
+    return rc, out_dir, log, fake, specs
+
+
+def test_replan_corrects_drift_against_fake_px4():
+    """The estimate drifts 0.01 m/s sideways (about 0.5 m by gate_2, like the 70% slalom's flow drift in
+    Isaac, 2026-11-30). Flown as planned, the TRUE path misses gate_2; with --replan the camera's view of the
+    true gates pulls the plan back and every gate is passed near its center."""
+    drift = [-0.01 * math.sin(math.radians(LAB_HEADING_DEG)), 0.01 * math.cos(math.radians(LAB_HEADING_DEG)), 0.0]
+    rc0, _, log0, fake0, specs = _fly_drifting(False, drift)
+    blind = _true_crossings(fake0.truth_log, specs)
+    rc1, out1, log1, fake1, _ = _fly_drifting(True, drift)
+    fixed = _true_crossings(fake1.truth_log, specs)
+    s = json.load(open(os.path.join(out1, "summary.json")))
+    assert rc1 == 0, log1[-2500:]
+    assert not all(inside for _, _, inside in blind), blind            # blind: at least one gate missed
+    assert all(inside and lat < 0.2 for _, lat, inside in fixed), fixed
+    assert len(s["replan"]["plans"]) >= 3 and s["replan"]["fixes_used"] > 20, s["replan"]
+    assert fake1.sub == fms.PX4_SUB_AUTO_LAND
+    print("  0.01 m/s estimate drift: blind run true offsets " +
+          ", ".join(f"{n} {lat:.2f} m{'' if ok else ' MISSED'}" for n, lat, ok in blind if lat is not None) +
+          "; --replan " + ", ".join(f"{n} {lat:.2f} m" for n, lat, _ in fixed) +
+          f" ({len(s['replan']['plans']) - 1} replans, landed)  OK")
+
+
+def test_replan_threaded_mode_runs():
+    """The default background-thread replanning, at REAL-TIME pace (the fake PX4's clock also sleeps for
+    real, so a replan takes the time it takes): one gate 2.6 m ahead with a 0.02 m/s drift. The replans
+    start lead_s ahead and are switched to at their start, so the flight completes without a setpoint jump,
+    passes the gate and stops its thread."""
+    import threading
+    import time as _time
+    course = {"course_name": "one", "gates": [{"name": "gate_0", "ahead": 2.6, "left": 0.0, "up": 0.0}]}
+    fake = FakePX4(start_enu=LAB_START, heading_enu_deg=LAB_HEADING_DEG)
+    fake.drift_rate = np.array([0.0, 0.02, 0.0])
+    fake_sleep = fake.sleep
+    fake.sleep = lambda dt: (fake_sleep(dt), _time.sleep(max(float(dt), 0.0)))
+    specs = fms.relative_course_specs(course["gates"], LAB_START, math.radians(LAB_HEADING_DEG))
+    real = fms.fetch_camera_gate
+    try:
+        fms.fetch_camera_gate = _sim_camera(fake, specs)
+        (rc, out_dir), log = _quiet(_fly, fake, extra=("--yes", "--course-relative", _course_file(course), "--replan",
+                                                       "--v-max", "0.5", "--a-max", "0.5", "--finish-dist", "1.0",
+                                                       "--hover-s", "0.5", "--camera-url", "http://x/latest.json"))
+    finally:
+        fms.fetch_camera_gate = real
+    s = json.load(open(os.path.join(out_dir, "summary.json")))
+    r = s["replan"]
+    crossed = _true_crossings(fake.truth_log, specs)
+    assert rc == 0 and r["worker_error"] is None and r["fixes_used"] > 0, (rc, s["status"], r)
+    assert crossed[0][2], crossed
+    assert not any(th.name == "replan" and th.is_alive() for th in threading.enumerate())
+    print(f"  --replan in its background thread, real-time pace: gate passed {crossed[0][1]:.2f} m off center, "
+          f"{len(r['plans']) - 1} replan(s) ({r['replans_late']} late), lead {r['final_lead_s']} s, thread stopped  OK")
+
+
+def test_replan_caps_and_off_course_fixes():
+    h = math.radians(LAB_HEADING_DEG)
+    specs = fms.relative_course_specs(SLALOM70_UP["gates"], LAB_START, h)
+    cr = course_replan.CourseReplanner(specs, LAB_START, h, 0.4, 0.5, cap_m=0.5)
+    pose = (fms.enu_to_ned(LAB_START), 0.0, 0.0, fms.yaw_enu_to_ned(h))
+    far_off = dict(specs[0], x=specs[0]["x"] + 0.9 * math.sin(h), y=specs[0]["y"] - 0.9 * math.cos(h))
+    e = fms.expected_in_camera(far_off, LAB_START, h)
+    cr.add_fixes(0.0, {"detections": [{"src": "yolo+color", "x_m": e[0], "y_m": e[1], "z_m": e[2]}]}, pose)
+    assert cr.n_off_course == 1 and cr.n_used == 0
+    near = dict(specs[0], x=specs[0]["x"] + 0.48 * math.sin(h), y=specs[0]["y"] - 0.48 * math.cos(h))
+    e = fms.expected_in_camera(near, LAB_START, h)
+    for k in range(40):                                   # many sightings just inside the cap
+        cr.add_fixes(0.1 * k, {"detections": [{"src": "yolo+color", "x_m": e[0], "y_m": e[1], "z_m": e[2]}]}, pose)
+    shift = np.linalg.norm(cr.gate_offsets()[0][1])
+    assert cr.n_used == 40 and 0.4 < shift <= 0.5 + 1e-9, (cr.n_used, shift)
+    cr.map.gates[0].center = cr.prior[0].center + np.array([0.0, 0.9, 0.0])   # however the map got there,
+    cr._clamp()                                                                # a gate is clamped to the cap
+    assert abs(np.linalg.norm(cr.gate_offsets()[0][1]) - 0.5) < 1e-9
+    print(f"  --replan limits: a fix 0.9 m off the tape is ignored; a gate never moves more than 0.5 m "
+          f"(fixes at 0.48 m -> {shift:.2f} m; a 0.9 m map error clamped to 0.50 m)  OK")
 
 
 def test_gate_ahead_refuses_reposition():
