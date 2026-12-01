@@ -1354,8 +1354,8 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
             return 2
         traj, wps, ref = first.traj, first.wps, first.ref
         print(f"[replan] in-flight replanning ON: camera fixes within {args.replan_cap} m of a taped gate and "
-              f"6 m of the drone correct the course; replans from the current setpoint, none in the last 1 m "
-              f"before a gate")
+              f"6 m of the drone correct the course; replans from the current setpoint, none within "
+              f"{args.standoff + 0.8:.1f} m of the next gate")
     else:
         traj, wps, ref = plan_course(gates, start_enu, heading_enu, args.v_max, args.a_max, yaw_mode=args.yaw_mode,
                                      standoff=args.standoff, finish_dist=args.finish_dist)

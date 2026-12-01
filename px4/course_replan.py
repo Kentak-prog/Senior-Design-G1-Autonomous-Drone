@@ -15,7 +15,8 @@ Pieces (Trajectory/, built and tested for the sim stack):
                         gate's covariance between updates, or the map would stop following after a few
                         sightings.
   replanner.Replanner   plans a min-snap window from the CURRENT REFERENCE state (continuous setpoints),
-                        replans when a gate moves > pos_tol (0.05 m here), never in the last commit_dist m before a gate,
+                        replans when a gate moves > pos_tol (0.05 m here), never in the last commit_dist m before a gate
+                        (standoff + 0.8 m: before the approach point),
                         rejects absurd plans and keeps the old one if a replan fails.
 
 Safety limits here (on top of the replanner's):
@@ -99,12 +100,18 @@ class CourseReplanner:
 
     def __init__(self, specs, start_enu, heading_enu, v_max, a_max, standoff=1.0, finish_dist=1.5,
                  yaw_mode="next_gate", cap_m=0.5, max_range_m=6.0, normal_range_m=4.0, prior_sigma=0.3,
-                 drift_rate_mps=0.02, commit_dist=1.0, min_interval=0.2, pos_tol=0.05, replan=True):
+                 drift_rate_mps=0.02, commit_dist=None, min_interval=0.2, pos_tol=0.05, replan=True):
         from gate_path import Gate
         from gate_map import GateMap, gate_transform
         from replanner import Replanner
         self.cap, self.max_range, self.normal_range = cap_m, max_range_m, normal_range_m
         self.drift_rate = drift_rate_mps
+        # No replans once the drone is within commit_dist of the next gate's plane. It must be BEYOND the
+        # approach (pre) point, which sits `standoff` in front of the gate: with commit_dist == standoff (1.0) the
+        # last replans came just as the drone reached the pre point, and on a sideways approach (the 70% slalom's
+        # gate_1) the new plan stepped back sideways to it and nearly stopped at the gate (Isaac 2026-12-02:
+        # setpoint 0.02 m/s, crossing at 0.08 m/s). Default: standoff + 0.8 m.
+        commit_dist = standoff + 0.8 if commit_dist is None else commit_dist
         self.prior = []
         for g in specs:
             yaw = math.radians(g["yaw_deg"])
