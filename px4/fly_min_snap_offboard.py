@@ -1090,15 +1090,40 @@ def default_out_dir():
     return os.path.join(base, time.strftime("min_snap_%Y%m%d_%H%M%S"))
 
 
+def find_autopilot(master, timeout=30.0, clock=time.monotonic, out=print):
+    """Wait for a HEARTBEAT from a PX4 AUTOPILOT and address the link to it (master.target_system /
+    target_component). Heartbeats from anything else on the link are ignored. Before 2026-12-01 the first
+    heartbeat of ANY sender won: in Isaac the flow injector's, so the script ignored PX4's own messages and
+    refused ("no rangefinder reading"); on the drone other VOXL services send heartbeats too.
+    Returns the autopilot's system id, or None on timeout."""
+    deadline = clock() + timeout
+    others = set()
+    while clock() < deadline:
+        msg = master.recv_match(type="HEARTBEAT", blocking=True, timeout=1.0)
+        if msg is None:
+            continue
+        sysid, compid = msg.get_srcSystem(), msg.get_srcComponent()
+        if getattr(msg, "autopilot", None) == MAV_AUTOPILOT_PX4:
+            master.target_system = sysid
+            master.target_component = compid if compid == MAV_COMP_ID_AUTOPILOT1 else MAV_COMP_ID_AUTOPILOT1
+            note = f"; ignored heartbeats from {sorted(others)} (not PX4)" if others else ""
+            out(f"PX4 autopilot heartbeat: system {sysid} component {compid}{note}")
+            if compid != MAV_COMP_ID_AUTOPILOT1:
+                out(f"  (addressing commands to the autopilot, component {MAV_COMP_ID_AUTOPILOT1})")
+            return sysid
+        if (sysid, compid) not in others:
+            others.add((sysid, compid))
+    out(f"no PX4 autopilot heartbeat within {timeout:.0f} s" +
+        (f" (heard only {sorted(others)}, none of them PX4)" if others else ""))
+    return None
+
+
 def connect(connection, clock=time.monotonic):
     from pymavlink import mavutil   # lazy: not needed for planning or the tests
     master = mavutil.mavlink_connection(connection)
-    print(f"waiting for heartbeat on {connection} ...")
-    master.wait_heartbeat(timeout=30)
-    print(f"heartbeat from system {master.target_system} component {master.target_component}")
-    if master.target_component != MAV_COMP_ID_AUTOPILOT1:
-        print(f"  (addressing commands to the autopilot, component {MAV_COMP_ID_AUTOPILOT1})")
-        master.target_component = MAV_COMP_ID_AUTOPILOT1
+    print(f"waiting for the PX4 autopilot's heartbeat on {connection} ...")
+    if find_autopilot(master, clock=clock) is None:
+        raise RuntimeError(f"no PX4 autopilot heartbeat on {connection}")
     link = PX4Link(master, clock=clock)
     link.request_interval(MSG_ID_LOCAL_POSITION_NED, 50)
     link.request_interval(MSG_ID_ATTITUDE, 50)
@@ -1381,6 +1406,15 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
     print(f"\n[flight] {status}")
 
     summary = flight_summary(runner.rows, gates)
+    summary["gates_scored_against"] = "the gates as planned before takeoff"
+    if course is not None:
+        # With --replan the gates the drone aimed at are the camera-corrected ones. Scoring PX4's path
+        # against the taped gates reported "gate_2 MISSED" in Isaac (2026-12-01) for a gate the drone
+        # actually passed with 0.37 m to spare. Keep the taped scoring too, for comparison.
+        corrected = flight_summary(runner.rows, [mg.as_gate() for mg in course.map.gates])
+        summary.update({"crossings_vs_taped": summary["crossings"], "gates_passed_vs_taped": summary["gates_passed"],
+                        "crossings": corrected["crossings"], "gates_passed": corrected["gates_passed"],
+                        "gates_scored_against": "the camera-corrected gate map"})
     write_log_csv(os.path.join(args.out_dir, "flight_log.csv"), runner.rows)
     summary.update({"status": status, "handoff": getattr(runner, "handoff", None), "start_enu": start_enu.tolist(),
                     "heading_enu_deg": math.degrees(heading_enu), "plan_duration_s": traj.duration,
@@ -1406,9 +1440,15 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
                   f"({k} sightings)")
     with open(os.path.join(args.out_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
-    print("[flight] FLOWN path vs TRUE gates:")
+    print(f"[flight] FLOWN path (PX4's own estimate) vs {summary['gates_scored_against']}:")
     for line in summary["crossings"]:
         print("  " + line)
+    if "crossings_vs_taped" in summary:
+        print("[flight] the same path vs the taped gates (for comparison):")
+        for line in summary["crossings_vs_taped"]:
+            print("  " + line)
+    print("[flight] NOTE: this is scored in PX4's frame, which drifts with the optical flow. It cannot see the "
+          "drift, so a pass here is not proof the drone went through: check the video, or measure.")
     if summary["err_mean_m"] is not None:
         print(f"[flight] tracking error mean {summary['err_mean_m']:.3f} m, max {summary['err_max_m']:.3f} m")
     ratio = summary["sim_speed_ratio"]
@@ -1417,8 +1457,8 @@ def run(args, link=None, clock=time.monotonic, sleep=time.sleep, ask=input) -> i
               f"{args.time_scale:g})")
         if abs(ratio - args.time_scale) > 0.1 * max(ratio, 1e-6):
             print(f"[flight] -> next run: --time-scale {ratio:.2f}")
-    print(f"[flight] {'ALL GATES PASSED' if summary['gates_passed'] else 'NOT ALL GATES PASSED'}; "
-          f"log in {args.out_dir}")
+    print(f"[flight] {'ALL GATES PASSED' if summary['gates_passed'] else 'NOT ALL GATES PASSED'} "
+          f"(in PX4's frame, vs {summary['gates_scored_against']}); log in {args.out_dir}")
     return 0 if status == "completed" else 1
 
 

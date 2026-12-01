@@ -1052,6 +1052,21 @@ def _true_crossings(truth_log, specs):
     return out
 
 
+def _true_speeds(truth_log, specs):
+    """True speed (m/s) where the TRUE path crosses each gate's plane (None if it never does)."""
+    t = np.array([a for a, _ in truth_log])
+    p = np.array([b for _, b in truth_log])
+    v = np.gradient(p, t, axis=0)
+    out = []
+    for g in specs:
+        c = np.array([g["x"], g["y"], g["z"]])
+        yaw = math.radians(g["yaw_deg"])
+        s_ = (p - c) @ np.array([math.cos(yaw), math.sin(yaw), 0.0])
+        k = np.where((s_[:-1] < 0) & (s_[1:] >= 0))[0]
+        out.append(float(np.linalg.norm(v[k[0]])) if len(k) else None)
+    return out
+
+
 def _fly_drifting(replan, drift_enu):
     fake = FakePX4(start_enu=LAB_START, heading_enu_deg=LAB_HEADING_DEG)
     fake.drift_rate = np.asarray(drift_enu, dtype=float)
@@ -1083,12 +1098,17 @@ def test_replan_corrects_drift_against_fake_px4():
     assert rc1 == 0, log1[-2500:]
     assert not all(inside for _, _, inside in blind), blind            # blind: at least one gate missed
     assert all(inside and lat < 0.2 for _, lat, inside in fixed), fixed
+    # Replans must not slow the course down (Isaac 2026-12-01: 0.09-0.18 m/s through the gates at v_max 0.4,
+    # fixed in min_snap.fit_to_limits): through every gate at >= 0.25 m/s
+    speeds = _true_speeds(fake1.truth_log, specs)
+    assert all(v is not None and v >= 0.25 for v in speeds), speeds
     assert len(s["replan"]["plans"]) >= 3 and s["replan"]["fixes_used"] > 20, s["replan"]
     assert fake1.sub == fms.PX4_SUB_AUTO_LAND
     print("  0.01 m/s estimate drift: blind run true offsets " +
           ", ".join(f"{n} {lat:.2f} m{'' if ok else ' MISSED'}" for n, lat, ok in blind if lat is not None) +
           "; --replan " + ", ".join(f"{n} {lat:.2f} m" for n, lat, _ in fixed) +
-          f" ({len(s['replan']['plans']) - 1} replans, landed)  OK")
+          f" ({len(s['replan']['plans']) - 1} replans, through the gates at "
+          + "/".join(f"{v:.2f}" for v in speeds) + " m/s, landed)  OK")
 
 
 def test_replan_threaded_mode_runs():
@@ -1120,6 +1140,32 @@ def test_replan_threaded_mode_runs():
     assert not any(th.name == "replan" and th.is_alive() for th in threading.enumerate())
     print(f"  --replan in its background thread, real-time pace: gate passed {crossed[0][1]:.2f} m off center, "
           f"{len(r['plans']) - 1} replan(s) ({r['replans_late']} late), lead {r['final_lead_s']} s, thread stopped  OK")
+
+
+def test_find_autopilot_ignores_other_senders():
+    """Isaac 2026-12-01: the first heartbeat came from the flow injector; the link locked onto it and ignored
+    PX4. find_autopilot must wait for PX4's own heartbeat and address that system."""
+    class Master:
+        def __init__(self, msgs):
+            self.msgs = list(msgs)
+            self.target_system = self.target_component = 0
+
+        def recv_match(self, type=None, blocking=False, timeout=None):
+            return self.msgs.pop(0) if self.msgs else None
+
+    def hb(sysid, compid, autopilot):
+        m = _Msg("HEARTBEAT", autopilot=autopilot, base_mode=0, custom_mode=0)
+        m.get_srcSystem = lambda: sysid
+        m.get_srcComponent = lambda: compid
+        return m
+    m = Master([hb(42, 197, 8), hb(255, 190, 8), hb(1, 1, fms.MAV_AUTOPILOT_PX4)])
+    lines = []
+    clock = iter(range(1000)).__next__
+    assert fms.find_autopilot(m, timeout=50, clock=clock, out=lines.append) == 1
+    assert m.target_system == 1 and m.target_component == 1 and "ignored heartbeats" in lines[0]
+    m = Master([hb(42, 197, 8)] * 3)
+    assert fms.find_autopilot(m, timeout=5, clock=iter(range(1000)).__next__, out=lines.append) is None
+    print("  find_autopilot: skips the injector's and a GCS's heartbeats, addresses PX4's; none -> refuses  OK")
 
 
 def test_replan_caps_and_off_course_fixes():

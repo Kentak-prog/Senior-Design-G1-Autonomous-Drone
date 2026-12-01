@@ -267,14 +267,21 @@ def fit_to_limits(points, fixed_dir=None, v_max: float = 4.0, a_max: float = 6.0
     # once the times are MAX_STRETCH x the starting split.
     MAX_STEP, MAX_STRETCH, MAX_SAMPLES = 4.0, 20.0, 20000
     T_start = float(np.sum(T))
+    T0 = T.copy()
     best, best_key = None, None
+    tried = []                                   # (scale of T0, ratio, traj)
+
+    def evaluate(T_):
+        traj_ = MinSnapTrajectory(points, T_, fixed_dir, start_state)
+        _, _, vel_, acc_, _, _ = traj_.sample(max(0.005, traj_.duration / MAX_SAMPLES))
+        return traj_, max(np.max(np.linalg.norm(vel_, axis=1)) / v_max,
+                          np.sqrt(np.max(np.linalg.norm(acc_, axis=1)) / a_max))
+
     for _ in range(10 if moving else 5):
         if not np.all(np.isfinite(T)) or np.sum(T) > MAX_STRETCH * T_start:
             break
-        traj = MinSnapTrajectory(points, T, fixed_dir, start_state)
-        _, _, vel, acc, _, _ = traj.sample(max(0.005, traj.duration / MAX_SAMPLES))
-        ratio = max(np.max(np.linalg.norm(vel, axis=1)) / v_max,
-                    np.sqrt(np.max(np.linalg.norm(acc, axis=1)) / a_max))
+        traj, ratio = evaluate(T)
+        tried.append((float(np.sum(T)) / T_start, ratio, traj))
         # Prefer within-limits (ratio <= 1), then closest to the limit (fastest)
         key = (ratio > 1.0 + 1e-3, abs(ratio - 1.0))
         if best_key is None or key < best_key:
@@ -282,6 +289,55 @@ def fit_to_limits(points, fixed_dir=None, v_max: float = 4.0, a_max: float = 6.0
         if abs(ratio - 1.0) < (1e-3 if not moving else 0.02):
             break
         T = T * min(ratio, MAX_STEP)
+    # From a moving start the uniform rescale can straddle the limit: one pass slightly over (rejected), the
+    # next well under, and the slow one was kept. In-flight replans then flew the rest of the course at ~70%
+    # of v_max, and the next replan inherited that timing (fake PX4 + Isaac, 2026-12-01: 0.15-0.24 m/s through
+    # the gates at v_max 0.4). Bisect the scale between the fastest within-limits try and the slowest
+    # over-limits one until it lands within 3 % below the limit.
+    if moving and best is not None and not best_key[0] and best_key[1] > 0.03:
+        under = [c for c in tried if c[1] <= 1.0 + 1e-3]
+        over = [c for c in tried if c[1] > 1.0 + 1e-3]
+        if under and over:
+            lo = min(under, key=lambda c: c[0])          # fastest within limits (smallest scale)
+            hi = max((c for c in over if c[0] < lo[0]), key=lambda c: c[0], default=None)
+            if hi is not None:
+                s_slow, s_fast = lo[0], hi[0]
+                for _ in range(8):
+                    s_mid = 0.5 * (s_slow + s_fast)
+                    traj, ratio = evaluate(T0 * s_mid)
+                    if ratio <= 1.0 + 1e-3:
+                        s_slow = s_mid
+                        key = (False, abs(ratio - 1.0))
+                        if key < best_key:
+                            best, best_key = traj, key
+                        if best_key[1] < 0.03:
+                            break
+                    else:
+                        s_fast = s_mid
+    # Per-segment refinement (moving start only). A uniform rescale lets ONE segment's peak anywhere ahead slow
+    # EVERY segment, including the approach to the very next gate (fake PX4, 2026-12-01: 0.14 m/s through
+    # gate_0 at v_max 0.4 after a replan). Scale each segment by its own peak ratio (damped), keep the fastest
+    # result that stays within the limits; the caller still checks gate crossings and clearance.
+    if moving and best is not None and not best_key[0]:
+        T = np.asarray(best.T, dtype=float).copy()
+        best_dur = best.duration
+        for _ in range(6):
+            traj, ratio = evaluate(T)
+            if ratio <= 1.0 + 1e-3 and traj.duration < best_dur - 1e-6:
+                best, best_dur = traj, traj.duration
+            ts, _, vel, acc, _, _ = traj.sample(max(0.005, traj.duration / MAX_SAMPLES))
+            seg = traj.segment_index(ts)
+            r = np.empty(len(T))
+            for i in range(len(T)):
+                m = seg == i
+                if not np.any(m):
+                    r[i] = 1.0
+                    continue
+                r[i] = max(np.max(np.linalg.norm(vel[m], axis=1)) / v_max,
+                           np.sqrt(np.max(np.linalg.norm(acc[m], axis=1)) / a_max))
+            if np.all(np.abs(r - 1.0) < 0.03):
+                break
+            T = T * np.clip(r, 0.7, 1.4) ** 0.7
     if best is None or (moving and best_key[0] and best_key[1] > 0.5):
         raise ValueError(f"fit_to_limits did not converge: best plan is "
                          f"{'none' if best is None else f'{1 + best_key[1]:.1f}x over the limits'} "
