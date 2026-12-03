@@ -63,3 +63,52 @@ Flown with `px4/fly_min_snap_offboard.py --course-relative ... --anchor-camera -
 
 Raw results are in the pod under `/workspace/claude_scratch/runs/`: for each run, `summary.json`,
 `<run>_takeoff/`, `<run>_truth.csv` and `<run>.log`. The camera recordings are too large for the repo.
+
+## 2026-12-02, later (all on 9a25997)
+
+### The OFFBOARD drop in the first heading run: a sim-speed artifact
+The script waits about 4 s of wall time for PX4's heartbeat to confirm OFFBOARD (1.5 s pre-stream plus
+5 × 0.5 s). At the sim's 0.12× speed, PX4's heartbeat arrives only every 6–8 s of wall time. The sim now
+runs PX4's onboard heartbeat at 20 Hz. On the drone the timing is fine.
+
+### Heading error, start yaw +2.5°
+
+| Run | gate_0 margin / speed | gate_1 margin / speed | gate_2 margin / speed | Replans | Verdict |
+|---|---|---|---|---|---|
+| blind | 0.327 m / 0.40 m/s | 0.379 m / 0.45 m/s | 0.365 m / 0.35 m/s | – | Pass |
+| `--replan` | 0.398 m / 0.31 m/s | 0.309 m / 0.37 m/s | 0.380 m / 0.40 m/s | 9 (75 / 118 ms) | Pass |
+
+**This does not isolate a 2.5° error:**
+- PX4's own heading at the start varies by 1–3° from run to run in this sim: +3.3° in the blind run,
+  +1.2° in the replan run, and +2.4° in b3 with no yaw set at all.
+- In the blind run, the expected ~0.25 m leftward error at gate_2 is roughly cancelled by the usual
+  rightward flow drift.
+
+To isolate it, set the start so that PX4's heading reads exactly 2.5° off.
+
+### gate_0 slowdown with `--replan`: in the plan, not the drone
+- c2's 0.13 m/s was the pre-9a25997 mechanism (a replan at the old commit distance).
+- b3's 0.23 m/s reproduces offline as a mild planned dip (0.40 → 0.25–0.30 m/s) after a replan just
+  outside the 1.8 m cutoff.
+- A planner change to remove it made replans slower overall, so it was reverted.
+- Not a safety issue; revisit when going for speed.
+
+### Takeoff (`takeoff_hover`, 1.8 m at 0.1 m/s, `MPC_TKO_RAMP_T` 0.1)
+
+| Test | `EKF2_MIN_RNG` | `MPC_THR_HOVER` | Lifted | Rangefinder fused after PX4 calls it airborne | Result |
+|---|---|---|---|---|---|
+| T0 | 0.05 | 0.16 | yes | **no, for about 3 s** (until the reading reached ~0.07 m) | Completed. Rose to 0.21 m, sank back to 0.10 m, then climbed. |
+| T1 | 0.03 | 0.16 | yes | **yes**, apart from ~1.5 s at liftoff | Completed. Hover error 0.029 m mean; settled back 0.25 → 0.16 m. |
+| T2 | 0.03 | 0.14 (model 0.139) | **no** | no: still sitting at 0.03–0.05 m, rejected by PX4's stuck-sensor check | The height estimate drifted up 0.44 m and thrust fell to 0.12; aborted and landed. |
+
+**Takeaways for the drone:**
+- `EKF2_MIN_RNG` 0.03 keeps the rangefinder fused through liftoff.
+- `MPC_THR_HOVER` must sit slightly ABOVE the true hover thrust; at exactly the true hover the drone never
+  lifts. The drone's own hover-thrust estimate was 0.141–0.148, which argues for about 0.15 rather than
+  the 0.14 approved on 11-30.
+- The sim does not reproduce the real drone's wrong-way vz at spool-up: PX4's estimated vz always had the
+  right sign here.
+
+Raw results in the pod, under `/workspace/claude_scratch/runs/`:
+- `run_hdg25b_blind*`, `run_hdg25b_replan*`
+- `tko_T0_minrng005`, `tko_T1_minrng003`, `tko_T2_minrng003_hov014`
