@@ -1,7 +1,7 @@
 # Fully autonomous 3-gate slalom: `slalom3_lab_70`
 
 The Isaac 3-gate slalom (`rl/tracks/slalom3_pink36.json`) at **70% of its distances**, same gate turns,
-gate centers at 1.9 m (gate_2 at 2.065 m, 6.5 in higher). One command takes off, flies the three gates and lands
+gate centers at 1.9 m (gate_2 at 2.032 m = 80 in). One command takes off, flies the three gates and lands
 (`px4/fly_course_autonomous.sh`). Floor layout: `slalom3_lab_70_layout.png`.
 
 Planned (offline, `--plan-only`): 51 s at 0.4 m/s, peak acceleration 0.17 m/s², every gate crossed
@@ -35,13 +35,13 @@ height source, so anything under the drone looks like the floor rising.
    2° error moves gate 2 about 0.3 m, and the camera anchoring can't correct a heading error.
 2. **Gates.** Mark the center, and the two frame edges, on the floor. Then stand each gate so its frame is
    directly above its two edge marks (plumb line), with the center at **1.90 m for gate_0 and gate_1,
-   2.065 m for gate_2** (6.5 in higher).
+   2.032 m (80 in) for gate_2**.
 
 | Gate | Center: ahead / left (m) | Center height | Frame left edge: ahead / left | Frame right edge: ahead / left | Turned |
 |---|---|---|---|---|---|
 | gate_0 | 3.61 / +0.40 | 1.90 m | 3.55 / +0.85 | 3.67 / −0.05 | +7.9° (left) |
 | gate_1 | 6.02 / −2.28 | 1.90 m | 6.19 / −1.86 | 5.85 / −2.70 | −22.1° (right) |
-| gate_2 | 9.14 / −1.45 | **2.065 m** | 9.20 / −1.00 | 9.08 / −1.90 | −7.1° (right) |
+| gate_2 | 9.14 / −1.45 | **2.032 m (80 in)** | 9.20 / −1.00 | 9.08 / −1.90 | −7.1° (right) |
 
 "Left" is negative to the right. "Left edge" and "right edge" are as seen flying through the gate.
 

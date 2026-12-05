@@ -1,9 +1,9 @@
 {
   "course_name": "slalom3_lab_70",
-  "note": "slalom3_lab.json (the Isaac 3-gate slalom) scaled to 70% of its distances (ahead/left x 0.7), same gate turns, centers at 1.9 m except gate_2 at 2.065 m (6.5 in higher). Legs: start->gate_0 3.6 m, gate_0->gate_1 3.6 m, gate_1->gate_2 3.2 m. About 11.6 x 4.7 m of floor. EDIT to what you actually tape out (see px4/courses/README.md).",
+  "note": "slalom3_lab.json (the Isaac 3-gate slalom) scaled to 70% of its distances (ahead/left x 0.7), same gate turns, centers at 1.9 m except gate_2 at 2.032 m (80 in, as set up on 2026-12-05). Legs: start->gate_0 3.6 m, gate_0->gate_1 3.6 m, gate_1->gate_2 3.2 m. About 11.6 x 4.7 m of floor. EDIT to what you actually tape out (see px4/courses/README.md).",
   "gates": [
     {"name": "gate_0", "ahead": 3.61, "left": 0.40, "height": 1.90, "yaw_deg": 7.9, "side": 0.8636},
     {"name": "gate_1", "ahead": 6.02, "left": -2.28, "height": 1.90, "yaw_deg": -22.1, "side": 0.8636},
-    {"name": "gate_2", "ahead": 9.14, "left": -1.45, "height": 2.065, "yaw_deg": -7.1, "side": 0.8636}
+    {"name": "gate_2", "ahead": 9.14, "left": -1.45, "height": 2.032, "yaw_deg": -7.1, "side": 0.8636}
   ]
 }
