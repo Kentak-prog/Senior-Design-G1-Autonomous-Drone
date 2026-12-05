@@ -499,15 +499,123 @@ class HybridDetector:
     (hands / joints put bumps on it) -> approxPolyDP with growing epsilon until 4 corners.
     No usable opening -> the bbox fallback ("bbox"), whose range assumes a facing,
     unrolled gate; the main loop drops it if its PnP reprojection is poor.
+
+    Room brightness (adaptive=True): where a bar sits in front of a bright window or ceiling
+    light, the camera exposes for the light and the bar comes out dark and dull, with its hue
+    slipping past red (seen on the real gate: H 170-180, S 55-90, V 60-80 against H 0-12,
+    S >= 80). The ring then has a gap, there is no hole, and the frame drops to "bbox". So when
+    the fixed color band finds no opening, a second pass ("light" in .pass_counts) retries with:
+      - the hue band centered on the gate's own color in THIS box (from the pixels the fixed
+        band did accept), +-hue_tol, across the red/magenta wrap at 180;
+      - lower saturation / brightness floors (s_min, v_min), with contrast evened out (CLAHE
+        on V) so a dim room's gate is not lost either;
+      - hysteresis: those weaker pixels count only if they touch the confident ring, so walls,
+        skin and floor elsewhere in the box can't join it;
+      - glare: a small washed-out (near white) patch touching the ring joins it; a big bright
+        area (a window behind the gate) does not;
+      - only pieces that close or enlarge the color-band ring's opening are added (a bump
+        into the opening is not), and the ring's existing edges are kept, so corners and range match the
+        color-band pass (median 1-2 cm apart on the saved real frames).
+    Frames the fixed band already handles are unchanged; the result passes the same area,
+    center and (in the main loop) PnP checks.
     """
 
-    def __init__(self, cnn, lo, hi, pad=0.12, min_hole_frac=0.2):
+    def __init__(self, cnn, lo, hi, pad=0.12, min_hole_frac=0.2, adaptive=True,
+                 hue_tol=20, s_min=40, v_min=25):
         from color_gate_detector import gate_mask
         self.cnn, self.mask_fn, self.lo, self.hi = cnn, gate_mask, lo, hi
         self.pad, self.min_hole_frac = pad, min_hole_frac
+        self.adaptive, self.hue_tol, self.s_min, self.v_min = adaptive, hue_tol, s_min, v_min
+        self.pass_counts = {"color": 0, "light": 0, "none": 0}
 
-    def _opening(self, rgb, close):
-        m = self.mask_fn(rgb, self.lo, self.hi, close)
+    def _light_mask(self, rgb, strict, close):
+        """The brightness-tolerant mask described in the class docstring (before the close)."""
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+        h, s, v = hsv[..., 0].astype(np.int16), hsv[..., 1], hsv[..., 2]
+        strong = strict > 0
+        if strong.sum() >= 30:      # the gate's own hue in this box (circular mean over 0..180)
+            ang = h[strong] * (np.pi / 90)
+            hc = (np.degrees(np.arctan2(np.sin(ang).mean(), np.cos(ang).mean())) / 2) % 180
+        else:                       # too dark for the fixed band to find anything: its center
+            hc = ((self.lo[0] + self.hi[0]) / 2) % 180 if self.lo[0] <= self.hi[0] else \
+                ((self.lo[0] + self.hi[0] + 180) / 2) % 180
+        dh = np.abs(h - hc)
+        dh = np.minimum(dh, 180 - dh)
+        v_eq = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(v)
+        weak = (dh <= self.hue_tol) & (s >= self.s_min) & (np.maximum(v, v_eq) >= self.v_min)
+        if strong.any():            # hysteresis: keep weak pixels connected to the confident ring
+            n, lab = cv2.connectedComponents(weak.astype(np.uint8) | strong.astype(np.uint8), connectivity=8)
+            keep = np.zeros(n, bool)
+            keep[np.unique(lab[strong])] = True
+            keep[0] = False
+            ring = keep[lab]
+        else:
+            ring = weak
+        # Glare washing the bar out toward white: a washed-out patch that TOUCHES the ring joins it,
+        # if it is small (a light's bloom over a corner). A big bright area (a window behind the
+        # gate) stays out. A patch reaching into the opening only dents the hole, which the convex
+        # hull and the middle-60 % side lines in _quad/_line_corners ignore.
+        washed = ((v >= 200) & (s < 80)).astype(np.uint8)
+        n, lab, st, _ = cv2.connectedComponentsWithStats(washed, connectivity=8)
+        if n > 1:
+            touch = np.zeros(n, bool)
+            touch[np.unique(lab[cv2.dilate(ring.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0])] = True
+            touch[0] = False
+            touch &= st[:, cv2.CC_STAT_AREA] <= (0.25 * min(rgb.shape[:2])) ** 2
+            ring |= touch[lab]
+        m = ring.astype(np.uint8) * 255
+        return cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((close, close), np.uint8)) if close > 0 else m
+
+    def _opening(self, rgb, close, ok=lambda q: True):
+        """Opening corners in the crop: the fixed color band first, then (adaptive) the light pass.
+        A pass counts only if its quad passes ok(); otherwise the next pass is tried."""
+        base = self.mask_fn(rgb, self.lo, self.hi, close)
+        q = self._quad(base)
+        if q is not None and ok(q):
+            self.pass_counts["color"] += 1
+            return q
+        if self.adaptive:
+            strict = self.mask_fn(rgb, self.lo, self.hi, 0)
+            light = self._light_mask(rgb, strict, close)
+            # Only FILL THE GAPS of the color-band ring. (a) Near the existing ring its edges are
+            # kept as they were: the looser band also takes in the bar's shaded edges, which
+            # thickens it and shrinks the opening (~4 % of the gate on real frames). (b) A new piece
+            # is kept only if it closes or enlarges the opening. A piece that shrinks it is a bump
+            # (a reddish patch inside the opening, a hand), and at a corner it cut the corner off
+            # (24 px on a real 40 deg frame before this rule).
+            k = np.ones((max(3, close // 2) | 1,) * 2, np.uint8)
+            if cv2.countNonZero(base) < 30:      # nothing to bridge (a very dark room): the light mask
+                m = light
+            else:
+                add = ((light > 0) & ~(cv2.dilate(base, k) > 0)).astype(np.uint8)
+                n, lab, st, _ = cv2.connectedComponentsWithStats(add, connectivity=8)
+                m = base
+                best = self._hole_area(m)
+                for i in sorted(range(1, n), key=lambda i: -st[i, cv2.CC_STAT_AREA])[:20]:
+                    if st[i, cv2.CC_STAT_AREA] < 10:
+                        break
+                    m2 = m | (lab == i).astype(np.uint8) * 255
+                    if close > 0:
+                        m2 = cv2.morphologyEx(m2, cv2.MORPH_CLOSE, np.ones((close, close), np.uint8))
+                    a2 = self._hole_area(m2)
+                    if a2 > best + 1:
+                        m, best = m2, a2
+            q = self._quad(m)
+            if q is not None and ok(q):
+                self.pass_counts["light"] += 1
+                return q
+        self.pass_counts["none"] += 1
+        return None
+
+    @staticmethod
+    def _hole_area(m):
+        """Area of the mask's largest hole (0 if the ring is not closed)."""
+        cnts, hier = cv2.findContours(m, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        if hier is None:
+            return 0.0
+        return max([cv2.contourArea(c) for c, h in zip(cnts, hier[0]) if h[3] != -1], default=0.0)
+
+    def _quad(self, m):
         cnts, hier = cv2.findContours(m, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
         if hier is None:
             return None
@@ -586,13 +694,13 @@ class HybridDetector:
             bw, bh = x1 - x0, y1 - y0
             cx0, cy0 = int(max(x0 - self.pad * bw, 0)), int(max(y0 - self.pad * bh, 0))
             cx1, cy1 = int(min(x1 + self.pad * bw, W)), int(min(y1 + self.pad * bh, H))
-            q = self._opening(rgb[cy0:cy1, cx0:cx1], int(np.clip(0.08 * max(bw, bh), 5, 31)))
+            def ok(q, cx0=cx0, cy0=cy0, x0=x0, y0=y0, x1=x1, y1=y1, bw=bw, bh=bh):
+                c = q.mean(0) + [cx0, cy0]
+                return (cv2.contourArea(q.astype(np.float32)) >= self.min_hole_frac * bw * bh
+                        and x0 <= c[0] <= x1 and y0 <= c[1] <= y1)
+            q = self._opening(rgb[cy0:cy1, cx0:cx1], int(np.clip(0.08 * max(bw, bh), 5, 31)), ok)
             if q is not None:
                 q = q + [cx0, cy0]
-                c = q.mean(0)
-                if (cv2.contourArea(q.astype(np.float32)) < self.min_hole_frac * bw * bh
-                        or not (x0 <= c[0] <= x1 and y0 <= c[1] <= y1)):
-                    q = None
             out.append((q, score, "yolo+color") if q is not None else (box, score, "bbox"))
         return out
 
@@ -666,6 +774,8 @@ def main(argv=None):
                          "assumes the gate faces the camera (range ok, tilt not)")
     ap.add_argument("--hsv-lo", type=int, nargs=3, default=None)
     ap.add_argument("--hsv-hi", type=int, nargs=3, default=None)
+    ap.add_argument("--no-light-pass", action="store_true",
+                    help="hybrid: only the fixed --hsv-lo/--hsv-hi band (no retry for backlit / glare / dim bars)")
     ap.add_argument("--min-area", type=float, default=400)
     ap.add_argument("--close-px", type=int, default=0,
                     help="color: morphological close (px) to bridge gaps, e.g. tape at the real gate's joints")
@@ -726,7 +836,8 @@ def main(argv=None):
         if not a.model:
             sys.exit("--detector hybrid needs --model <weights>")
         detector = HybridDetector(CnnDetector(a.model, a.conf, a.imgsz, a.device, a.delegate, a.threads),
-                                  tuple(a.hsv_lo or (0, 80, 50)), tuple(a.hsv_hi or (12, 255, 255)))
+                                  tuple(a.hsv_lo or (0, 80, 50)), tuple(a.hsv_hi or (12, 255, 255)),
+                                  adaptive=not a.no_light_pass)
         label = f"hybrid {os.path.basename(a.model)}"
     else:
         from color_gate_detector import MAGENTA_HSV_LO, MAGENTA_HSV_HI
@@ -830,6 +941,10 @@ def main(argv=None):
                 vw.write(cv2.imdecode(jpg, cv2.IMREAD_COLOR))
             vw.release()
             print(f"[done] {len(frames)} frames @ {rate:.1f} fps, {n_det} with a gate -> {vid_path}")
+            if isinstance(detector, HybridDetector):
+                pc = detector.pass_counts
+                print(f"[done] gate openings: {pc['color']} by the color band, {pc['light']} needed the "
+                      f"brightness pass, {pc['none']} not found (bbox only)")
         if a.show:
             cv2.destroyAllWindows()
 

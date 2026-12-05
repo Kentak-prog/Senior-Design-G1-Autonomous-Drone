@@ -87,6 +87,67 @@ def test_hybrid_finds_rolled_opening():
     assert src2 == "bbox", src2
 
 
+def _square_gate(bar_colors, bg=(200, 200, 200)):
+    """A square coral ring (outer 400 px, inner 350 px) on a plain background; bar_colors gives the
+    BGR color of the top, right, bottom and left bar. Returns the image, the CNN box, the opening."""
+    img = np.full((768, 1024, 3), bg, np.uint8)
+    o, i = (312, 184, 712, 584), (337, 209, 687, 559)
+    top, right, bottom, left = bar_colors
+    cv2.rectangle(img, (o[0], o[1]), (o[2], i[1]), top, -1)
+    cv2.rectangle(img, (i[2], o[1]), (o[2], o[3]), right, -1)
+    cv2.rectangle(img, (o[0], i[3]), (o[2], o[3]), bottom, -1)
+    cv2.rectangle(img, (o[0], o[1]), (i[0], o[3]), left, -1)
+    cv2.rectangle(img, (i[0], i[1]), (i[2], i[3]), bg, -1)
+    box = np.array([[o[0], o[1]], [o[2], o[1]], [o[2], o[3]], [o[0], o[3]]], float)
+    opening = np.array([[i[0], i[1]], [i[2], i[1]], [i[2], i[3]], [i[0], i[3]]], float)
+    return img, box, opening
+
+
+def _corner_err(q, want):
+    return max(np.linalg.norm(want - p, axis=1).min() for p in q)
+
+
+def test_hybrid_brightness_pass_backlit_and_glare():
+    """Room brightness. (1) Backlit: in front of a bright window the camera darkens the top bar
+    to a dull, hue-wrapped red (BGR (60, 54, 73), measured on the real gate: H 170, S 66, V 73),
+    outside the fixed band, so the ring has a gap. (2) Glare: a light's bloom washes the
+    top-right corner out to white. In both, the fixed band alone falls back to "bbox"; the
+    brightness pass bridges the gap and returns the opening's corners."""
+    from live_gate_test import HybridDetector
+    coral, dull = (80, 110, 230), (60, 54, 73)
+    img, box, want = _square_gate((dull, coral, coral, coral))
+    cnn = lambda bgr: [(box, 0.9, "bbox")]  # noqa: E731
+    assert HybridDetector(cnn, (0, 80, 50), (12, 255, 255), adaptive=False)(img)[0][2] == "bbox"
+    q, _, src = HybridDetector(cnn, (0, 80, 50), (12, 255, 255))(img)[0]
+    assert src == "yolo+color", src
+    assert _corner_err(q, want) < 3.0, (q, _corner_err(q, want))
+
+    img, box, want = _square_gate((coral,) * 4, bg=(120, 120, 120))
+    yy, xx = np.mgrid[:768, :1024]
+    g = np.exp(-((xx - 700) ** 2 + (yy - 196) ** 2) / (2 * 30.0 ** 2))[..., None]
+    img = np.clip(img * (1 - g) + 255 * g, 0, 255).astype(np.uint8)
+    assert HybridDetector(cnn, (0, 80, 50), (12, 255, 255), adaptive=False)(img)[0][2] == "bbox"
+    q, _, src = HybridDetector(cnn, (0, 80, 50), (12, 255, 255))(img)[0]
+    assert src == "yolo+color", src
+    assert _corner_err(q, want) < 4.0, (q, _corner_err(q, want))
+
+
+def test_hybrid_brightness_pass_ignores_bumps():
+    """The brightness pass adds only pieces that bridge a gap. A dull reddish patch inside the
+    opening touching ONE corner (it cut that corner off by 24 px on a real 40 deg frame before
+    this rule) must not move the corners, while the backlit top bar is still bridged."""
+    from live_gate_test import HybridDetector
+    coral, dull = (80, 110, 230), (60, 54, 73)
+    img, box, want = _square_gate((dull, coral, coral, coral))
+    cv2.circle(img, (337, 559), 120, dull, -1)                                  # bottom-left corner
+    cv2.rectangle(img, (312, 559), (712, 584), coral, -1)                       # bars back on top
+    cv2.rectangle(img, (312, 184), (337, 584), coral, -1)
+    cnn = lambda bgr: [(box, 0.9, "bbox")]  # noqa: E731
+    q, _, src = HybridDetector(cnn, (0, 80, 50), (12, 255, 255))(img)[0]
+    assert src == "yolo+color", src
+    assert _corner_err(q, want) < 3.0, (q, _corner_err(q, want))
+
+
 class _FakeExportedYolo:
     """Stands in for an exported .onnx/.tflite box model: input 480x640, output (1, 5, N) with
     boxes (cx, cy, w, h) in input pixels and one class score. noise > 0 = a backend whose output
