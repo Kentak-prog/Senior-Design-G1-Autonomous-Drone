@@ -1190,6 +1190,35 @@ def test_replan_caps_and_off_course_fixes():
           f"(fixes at 0.48 m -> {shift:.2f} m; a 0.9 m map error clamped to 0.50 m)  OK")
 
 
+def test_replan_commit_zone_checked_at_plan_start():
+    """Real drone 2026-12-05 (slalom70_09): replans took 0.6-1.1 s on the VOXL 2 with the camera running, so
+    the threaded follower planned 1.3-1.7 s ahead. A replan asked for 1.8 m before gate_0 (just outside the
+    commit zone) started 1.2 m before it, the new plan nearly stopped in front of the gate, and the drone
+    crept through off center and clipped the post. The commit zone must hold where the new plan STARTS."""
+    h = math.radians(LAB_HEADING_DEG)
+    specs = fms.relative_course_specs(SLALOM70_UP["gates"], LAB_START, h)
+    cr = course_replan.CourseReplanner(specs, LAB_START, h, 0.4, 0.5)
+    _quiet(cr.first_plan, 0.0, LAB_START)
+    rp, g = cr.replanner, cr.prior[0]
+    before = lambda p: float((g.center - p) @ g.normal)        # m before gate_0's plane
+    ref = lambda t: rp._start_state(t)[0]
+    ts = np.arange(0.0, 30.0, 0.02)
+    t_in = next(t for t in ts if before(ref(t)) < 1.2)        # the plan would start 1.2 m out (run 09)
+    t_far = next(t for t in ts if before(ref(t)) < 2.6)
+    lead = t_in - next(t for t in ts if before(ref(t)) < 1.9)   # asked for 1.9 m out (~1.7 s ahead at 0.4 m/s)
+    est_in = ref(t_in - lead)                                  # the drone when that replan is asked for
+    assert before(est_in) > cr.replanner.commit_dist, before(est_in)   # outside the zone at the drone...
+    cr.map.gates[0].center = g.center + 0.1 * np.cross([0, 0, 1.0], g.normal)   # gate_0 moved 0.1 m sideways
+    n = len(rp.plans)
+    _quiet(cr.update, t_in, est_in)
+    assert len(rp.plans) == n, [p.reason for p in rp.plans]    # ...but the plan would start inside: no replan
+    _quiet(cr.update, t_far, ref(t_far - lead))
+    assert len(rp.plans) == n + 1 and "gate_0 moved" in rp.plans[-1].reason, [p.reason for p in rp.plans]
+    print(f"  commit zone at the plan's start: asked {before(est_in):.2f} m out with a {lead:.1f} s lead (start "
+          f"{before(ref(t_in)):.2f} m out) -> no replan; asked {before(ref(t_far - lead)):.2f} m out (start "
+          f"{before(ref(t_far)):.2f} m) -> replanned  OK")
+
+
 def test_gate_ahead_refuses_reposition():
     fake = FakePX4(start_enu=LAB_START, heading_enu_deg=LAB_HEADING_DEG)
     (rc, _), log = _quiet(_fly, fake, extra=(*SINGLE, "--reposition"))

@@ -16,7 +16,8 @@ Pieces (Trajectory/, built and tested for the sim stack):
                         sightings.
   replanner.Replanner   plans a min-snap window from the CURRENT REFERENCE state (continuous setpoints),
                         replans when a gate moves > pos_tol (0.05 m here), never in the last commit_dist m before a gate
-                        (standoff + 0.8 m: before the approach point),
+                        (standoff + 0.8 m: before the approach point), checked both at the drone and where the new
+                        plan would START (now + the follower's lead),
                         rejects absurd plans and keeps the old one if a replan fails.
 
 Safety limits here (on top of the replanner's):

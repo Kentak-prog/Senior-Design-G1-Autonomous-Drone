@@ -232,14 +232,15 @@ class Replanner:
             lap_note = f"  -- LAP {idx // n} COMPLETE"
         self._log(t, f"passed {mg.name} [route {idx}, lap {self.lap_of(idx)}] ({how}){lap_note}")
 
-    def _in_commit_zone(self, pos):
+    def _in_commit_zone(self, pos, after=0.3):
+        """pos is within commit_dist before the next gate's plane (up to `after` m past it), near the gate."""
         ahead = self.gates_ahead()
         if not ahead or not ahead[0].normal_reliable:
             return False
         g = ahead[0].as_gate()
         d = pos - g.center
         s = d @ g.normal
-        return -self.commit_dist < s < 0.3 and np.linalg.norm(d - s * g.normal) < 2 * g.side
+        return -self.commit_dist < s < after and np.linalg.norm(d - s * g.normal) < 2 * g.side
 
     # ------------------------------------------------------------------ replan decision
     def _window(self):
@@ -254,6 +255,15 @@ class Replanner:
         if not self.replan_enabled:
             return None
         if t - self._last_plan_t < self.min_interval or self._in_commit_zone(pos):
+            return None
+        # The new plan starts from the REFERENCE at t, which can be well ahead of the estimate: a caller that
+        # plans ahead (the drone's threaded follower asks for t = now + lead, and lead grew to 1.3-1.7 s with
+        # 0.6-1.1 s replans on the VOXL 2) would otherwise start a plan inside the commit zone, just before the
+        # approach point, and that plan nearly stops in front of the gate (real drone 2026-12-05, run
+        # slalom70_09: 0.35 -> 0.04 m/s 0.6 m before gate_0, then crept through 0.3 m off center and clipped the
+        # post). Any start from commit_dist before the gate onward (even past its plane: it is not passed yet)
+        # waits for the gate to be passed.
+        if self._in_commit_zone(self._start_state(t)[0], after=np.inf):
             return None
 
         plan = self.plans[-1]
