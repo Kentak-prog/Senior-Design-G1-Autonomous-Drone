@@ -48,3 +48,5 @@ flight_logs/2026-11-03/px4_logs/*.ulg
 flight_logs/2026-11-28/one_gate_03_success/px4_logs/21_19_59.ulg
 flight_logs/2026-11-28/px4_logs_clock_reset/20_56_49.ulg
 flight_logs/2026-11-28/px4_logs_clock_reset/20_58_59.ulg
+# 2026-12-05 PX4 logs (30 files, ~200 MB, up to 23 MB each): kept locally, not committed
+flight_logs/2026-12-05/**/*.ulg

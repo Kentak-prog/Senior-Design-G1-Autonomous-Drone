@@ -1,0 +1,21 @@
+{
+  "status": "completed -> PX4 confirmed Auto.Land after 0.10 s",
+  "handoff": {
+    "confirmed": true,
+    "message": "PX4 confirmed Auto.Land after 0.10 s"
+  },
+  "height_m": 1.8,
+  "climb_rate": 0.1,
+  "start_ned": [
+    0.010517051443457603,
+    0.0006401562131941319,
+    -0.05169924721121788
+  ],
+  "target_ned": [
+    0.010517051443457603,
+    0.0006401562131941319,
+    -1.851699247211218
+  ],
+  "hover_err_mean_m": 0.058594697791250996,
+  "hover_err_max_m": 0.14399283738243382
+}

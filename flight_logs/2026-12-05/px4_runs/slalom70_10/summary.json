@@ -1,0 +1,93 @@
+{
+  "gates_passed": false,
+  "crossings": [
+    "gate_0: MISSED",
+    "gate_1: MISSED",
+    "gate_2: MISSED"
+  ],
+  "err_mean_m": 0.12968769420592338,
+  "err_max_m": 0.7104709017019323,
+  "samples": 405,
+  "sim_speed_ratio": 0.22283420788323968,
+  "gates_scored_against": "the camera-corrected gate map",
+  "crossings_vs_taped": [
+    "gate_0: MISSED",
+    "gate_1: MISSED",
+    "gate_2: MISSED"
+  ],
+  "gates_passed_vs_taped": false,
+  "status": "aborted: tracking error 0.71 m > --max-error 0.7 m at t=8.08s",
+  "handoff": {
+    "confirmed": true,
+    "message": "PX4 confirmed Position after 0.08 s"
+  },
+  "start_enu": [
+    -0.12203396111726761,
+    0.10749009251594543,
+    1.75160551071167
+  ],
+  "heading_enu_deg": -42.324314715405194,
+  "plan_duration_s": 51.68117776950979,
+  "plan_peak_speed": 0.4000000065664587,
+  "plan_peak_accel": 0.16409271816945256,
+  "v_max": 0.4,
+  "a_max": 0.5,
+  "rate_hz": 50.0,
+  "time_scale": 1.0,
+  "reposition_m": null,
+  "replan": {
+    "plans": [
+      {
+        "tau": 0.0,
+        "reason": "first plan",
+        "ms": 23697.3
+      },
+      {
+        "tau": 0.71,
+        "reason": "gate_0 moved 0.16 m",
+        "ms": 500.4
+      },
+      {
+        "tau": 7.95,
+        "reason": "gate_0 moved 0.07 m",
+        "ms": 449.9
+      },
+      {
+        "tau": 9.57,
+        "reason": "gate_1 moved 0.29 m",
+        "ms": 406.2
+      }
+    ],
+    "gate_shift_m": {
+      "gate_0": [
+        -0.096,
+        0.135,
+        -0.074
+      ],
+      "gate_1": [
+        -0.164,
+        0.326,
+        -0.089
+      ],
+      "gate_2": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "gate_sightings": {
+      "gate_0": 57,
+      "gate_1": 2,
+      "gate_2": 0
+    },
+    "fixes_used": 59,
+    "fixes_too_far": 29,
+    "fixes_off_course": 5,
+    "camera_reads": 63,
+    "camera_errors": 0,
+    "worker_error": null,
+    "replans_late": 0,
+    "final_lead_s": 2.5,
+    "passes": []
+  }
+}

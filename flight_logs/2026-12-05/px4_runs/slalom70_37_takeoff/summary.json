@@ -1,0 +1,21 @@
+{
+  "status": "aborted: 0.50 m from the setpoint while the velocity changes at 7.4 m/s^2 -> PX4 confirmed Auto.Land after 0.08 s",
+  "handoff": {
+    "confirmed": true,
+    "message": "PX4 confirmed Auto.Land after 0.08 s"
+  },
+  "height_m": 1.8,
+  "climb_rate": 0.1,
+  "start_ned": [
+    0.011187572963535786,
+    0.001421029563061893,
+    -0.05800136923789978
+  ],
+  "target_ned": [
+    0.011187572963535786,
+    0.001421029563061893,
+    -1.8580013692378998
+  ],
+  "hover_err_mean_m": null,
+  "hover_err_max_m": null
+}

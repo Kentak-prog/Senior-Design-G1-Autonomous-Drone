@@ -1,0 +1,21 @@
+{
+  "status": "aborted: 0.50 m from the setpoint -> PX4 confirmed Position after 0.08 s",
+  "handoff": {
+    "confirmed": true,
+    "message": "PX4 confirmed Position after 0.08 s"
+  },
+  "height_m": 1.95,
+  "climb_rate": 0.1,
+  "start_ned": [
+    0.007294723764061928,
+    0.0022040249314159155,
+    -1.4953651428222656
+  ],
+  "target_ned": [
+    0.007294723764061928,
+    0.0022040249314159155,
+    -3.445365142822266
+  ],
+  "hover_err_mean_m": null,
+  "hover_err_max_m": null
+}

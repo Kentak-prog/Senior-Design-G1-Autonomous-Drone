@@ -1,0 +1,18 @@
+{
+  "status": "aborted: PX4 did not arm (check the pre-arm messages in QGroundControl)",
+  "handoff": null,
+  "height_m": 1.95,
+  "climb_rate": 0.1,
+  "start_ned": [
+    0.007490504067391157,
+    0.0021066046319901943,
+    -1.4038481712341309
+  ],
+  "target_ned": [
+    0.007490504067391157,
+    0.0021066046319901943,
+    -3.353848171234131
+  ],
+  "hover_err_mean_m": null,
+  "hover_err_max_m": null
+}

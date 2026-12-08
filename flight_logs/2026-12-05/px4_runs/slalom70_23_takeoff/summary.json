@@ -1,0 +1,21 @@
+{
+  "status": "completed -> PX4 confirmed Position after 0.14 s",
+  "handoff": {
+    "confirmed": true,
+    "message": "PX4 confirmed Position after 0.14 s"
+  },
+  "height_m": 1.8,
+  "climb_rate": 0.1,
+  "start_ned": [
+    0.055030032992362976,
+    -0.13821543753147125,
+    -0.05694545432925224
+  ],
+  "target_ned": [
+    0.055030032992362976,
+    -0.13821543753147125,
+    -1.8569454543292523
+  ],
+  "hover_err_mean_m": 0.13899851674353814,
+  "hover_err_max_m": 0.17634328793264703
+}

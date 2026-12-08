@@ -1,0 +1,109 @@
+{
+  "gates_passed": false,
+  "crossings": [
+    "gate_0: t=17.24s  offset=(-0.31, +0.19) m  frame margin 0.12 m  angle 65.8 deg  speed 1.14 m/s",
+    "gate_1: MISSED",
+    "gate_2: MISSED"
+  ],
+  "err_mean_m": 0.12318801114744722,
+  "err_max_m": 0.7130412727051534,
+  "samples": 876,
+  "sim_speed_ratio": 0.8559624690881713,
+  "gates_scored_against": "the camera-corrected gate map",
+  "crossings_vs_taped": [
+    "gate_0: MISSED",
+    "gate_0: t=17.45s  past the frame (0.12 m outside)",
+    "gate_1: MISSED",
+    "gate_2: MISSED"
+  ],
+  "gates_passed_vs_taped": false,
+  "status": "aborted: tracking error 0.71 m > --max-error 0.7 m at t=17.50s while the velocity changes at 4.4 m/s^2",
+  "handoff": {
+    "confirmed": true,
+    "message": "PX4 confirmed Auto.Land after 0.08 s"
+  },
+  "start_enu": [
+    -0.028169212862849236,
+    0.089582160115242,
+    1.7788362503051758
+  ],
+  "heading_enu_deg": -36.81293945147352,
+  "plan_duration_s": 51.41193520217546,
+  "plan_peak_speed": 0.4000001380135871,
+  "plan_peak_accel": 0.1706412554726408,
+  "v_max": 0.4,
+  "a_max": 0.5,
+  "rate_hz": 50.0,
+  "time_scale": 1.0,
+  "reposition_m": null,
+  "replan": {
+    "plans": [
+      {
+        "tau": 0.0,
+        "reason": "first plan",
+        "ms": 19355.3
+      },
+      {
+        "tau": 0.83,
+        "reason": "gate_0 moved 0.18 m",
+        "ms": 840.2
+      },
+      {
+        "tau": 6.74,
+        "reason": "gate_0 moved 0.07 m",
+        "ms": 662.8
+      },
+      {
+        "tau": 8.24,
+        "reason": "gate_1 moved 0.20 m",
+        "ms": 562.4
+      },
+      {
+        "tau": 12.02,
+        "reason": "gate_0 moved 0.07 m",
+        "ms": 1136.0
+      },
+      {
+        "tau": 19.12,
+        "reason": "gate_1 moved 0.15 m",
+        "ms": 602.4
+      }
+    ],
+    "gate_shift_m": {
+      "gate_0": [
+        -0.205,
+        -0.033,
+        0.065
+      ],
+      "gate_1": [
+        -0.18,
+        0.034,
+        -0.044
+      ],
+      "gate_2": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "gate_sightings": {
+      "gate_0": 79,
+      "gate_1": 35,
+      "gate_2": 0
+    },
+    "fixes_used": 114,
+    "fixes_too_far": 90,
+    "fixes_off_course": 4,
+    "camera_reads": 114,
+    "camera_errors": 0,
+    "worker_error": null,
+    "replans_late": 1,
+    "final_lead_s": 1.7,
+    "passes": [
+      [
+        19.12,
+        "MISSED -- 2 s past its planned time"
+      ]
+    ]
+  }
+}

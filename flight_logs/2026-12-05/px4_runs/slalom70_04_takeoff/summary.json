@@ -1,0 +1,21 @@
+{
+  "status": "aborted: velocity changing at 4.2 m/s^2 (limit 3.0) for 0.31 s: too fast, landing -> PX4 confirmed Auto.Land after 0.06 s",
+  "handoff": {
+    "confirmed": true,
+    "message": "PX4 confirmed Auto.Land after 0.06 s"
+  },
+  "height_m": 1.8,
+  "climb_rate": 0.1,
+  "start_ned": [
+    0.008527507074177265,
+    0.0015513361431658268,
+    -0.06692023575305939
+  ],
+  "target_ned": [
+    0.008527507074177265,
+    0.0015513361431658268,
+    -1.8669202357530594
+  ],
+  "hover_err_mean_m": null,
+  "hover_err_max_m": null
+}

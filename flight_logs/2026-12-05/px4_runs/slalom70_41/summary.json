@@ -1,0 +1,32 @@
+{
+  "gates_passed": false,
+  "crossings": [
+    "gate_0: MISSED",
+    "gate_1: MISSED",
+    "gate_2: MISSED"
+  ],
+  "err_mean_m": 0.22517396950368268,
+  "err_max_m": 0.7008926429618139,
+  "samples": 657,
+  "sim_speed_ratio": 0.7746807790881652,
+  "gates_scored_against": "the gates as planned before takeoff",
+  "status": "aborted: tracking error 0.70 m > --max-error 0.7 m at t=13.12s",
+  "handoff": {
+    "confirmed": true,
+    "message": "PX4 confirmed Position after 0.06 s"
+  },
+  "start_enu": [
+    -0.0535992756485939,
+    0.10433203727006912,
+    1.9363869428634644
+  ],
+  "heading_enu_deg": -35.09726423385802,
+  "plan_duration_s": 50.81088450167877,
+  "plan_peak_speed": 0.3999998381963889,
+  "plan_peak_accel": 0.1713714509651949,
+  "v_max": 0.4,
+  "a_max": 0.5,
+  "rate_hz": 50.0,
+  "time_scale": 1.0,
+  "reposition_m": null
+}

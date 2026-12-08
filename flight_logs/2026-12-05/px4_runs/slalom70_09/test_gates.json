@@ -1,0 +1,30 @@
+{
+  "yaw_convention": "yaw_deg=0: gate flight direction (+Z) is world +X (ENU); built by --course-relative from the start pose and anchored by the camera",
+  "course_name": "slalom3_lab_70",
+  "gates": [
+    {
+      "name": "gate_0",
+      "x": 3.116109887654817,
+      "y": -1.7990930205465405,
+      "z": 1.7833362503051757,
+      "yaw_deg": -28.91293945147352,
+      "side": 0.8636
+    },
+    {
+      "name": "gate_1",
+      "x": 3.4396785767665317,
+      "y": -5.3887731321200665,
+      "z": 1.7833362503051757,
+      "yaw_deg": -58.91293945147352,
+      "side": 0.8636
+    },
+    {
+      "name": "gate_2",
+      "x": 6.434877979654985,
+      "y": -6.5937961762717805,
+      "z": 1.9153362503051758,
+      "yaw_deg": -43.91293945147352,
+      "side": 0.8636
+    }
+  ]
+}
