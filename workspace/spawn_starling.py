@@ -2,6 +2,20 @@
 Spawn a ModalAI Starling 2 Max (C29) in Isaac Sim (Pegasus) with the same
 PX4 / ROS 2 setup as spawn_example.py, and the C29 front camera (see Camera below).
 
+HOW TO USE: open this file in Isaac Sim's Script Editor and press Run (or
+exec() it), once per Isaac process, like spawn_example.py. Nothing else to set:
+  - it finds the Starling USD itself (next to this file, in the pod's repo
+    clone, or under /workspace or your home folder), else flies the Iris USD;
+  - it adds a ground plane if the stage has none (a Pegasus world, e.g.
+    Flat Grid, loaded before the spawn is kept);
+  - it sets the PX4 SITL parameters itself: a background task waits for PX4
+    (instance 0) on its onboard-payload MAVLink link (UDP 14280 <-> 14030),
+    sends PX4_SITL_PARAMS, reads every value back and prints
+    "[px4] N/N parameters set". If PX4 is restarted it sets them again.
+    Only if that line says NOT set, paste the printed `param set` lines at
+    pxh> (or run px4/starling2max_sitl_params.sh).
+Then press Play and start PX4 SITL as usual.
+
 Pegasus ships no Starling model. This loads our own Starling USD
 (workspace/assets/starling2max_c29.usd, built by workspace/build_starling_usd.py
 from the C29 SolidWorks model) when it is present, and otherwise the Iris USD.
@@ -26,15 +40,14 @@ controllers and bridges use with DRONE_VEHICLE=starling2max
 (control/test_vehicles.py checks).
 
 PX4 SITL must get the drone's thrust model and rotor geometry (PX4_SITL_PARAMS
-below, printed at the end of the spawn as `param set` lines for pxh>; the same
-set is px4/starling2max_sitl_params.sh). Without them SITL keeps the Iris
-airframe's rotor geometry and a linear thrust model.
+below; the same set is px4/starling2max_sitl_params.sh). Without them SITL
+keeps the Iris airframe's rotor geometry, rate gains and a linear thrust model,
+and the Starling oscillates at liftoff. The spawn sets them (HOW TO USE above).
 
 STARLING_USD picks the model: the environment variable STARLING_USD (a path, or
-"iris" to force the re-dimensioned Iris), else the first of STARLING_USD_PATHS
-that exists, else the Iris. The rotor / mass overrides run on whichever is
-loaded, so a USD only has to provide geometry with Pegasus' body + rotor0..3
-structure.
+"iris" to force the re-dimensioned Iris), else find_starling_usd(), else the
+Iris. The rotor / mass overrides run on whichever is loaded, so a USD only has
+to provide geometry with Pegasus' body + rotor0..3 structure.
 
 DRONE_PATH and the ROS namespace keep the Iris names on purpose: spawn_test_gates
 (CAMERA_PRIM_PATH), min_snap_node, the vision eval scripts and the docs all
@@ -43,7 +56,10 @@ hard-code /World/Iris and /iris_0. Rename them here only together with those.
 Run ONCE per Isaac Sim process, like spawn_example.py.
 """
 import asyncio
+import glob
 import math
+import os
+import time
 import omni.usd
 from pxr import Usd, UsdGeom, UsdPhysics, Gf
 from pegasus.simulator.logic.interface.pegasus_interface import PegasusInterface
@@ -62,17 +78,39 @@ NAMESPACE   = "/iris_0"
 CAMERA_NAME = "front_cam"
 
 # The Starling 2 Max C29 USD (see the module docstring). None -> re-dimensioned Iris USD.
+USD_NAME = "starling2max_c29.usd"
 STARLING_USD_PATHS = (
     "/workspace/Senior-Design-G1-Autonomous-Drone/workspace/assets/starling2max_c29.usd",   # repo clone in the pod
     "/workspace/assets/starling2max_c29/starling2max_c29.usd",                              # built in the pod
 )
-import os as _os
-STARLING_USD = _os.environ.pop("STARLING_USD", None)
+
+
+def find_starling_usd():
+    """The Starling USD: next to this file (when Isaac gives __file__), the
+    known pod paths, then a search of the current folder, /workspace and the
+    home folder for a repo clone's workspace/assets/. None if not found."""
+    here = []
+    try:
+        here.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", USD_NAME))
+    except NameError:                       # Script Editor: no __file__
+        pass
+    for p in here + list(STARLING_USD_PATHS):
+        if os.path.isfile(p):
+            return p
+    for root in (os.getcwd(), "/workspace", os.path.expanduser("~")):
+        for depth in ("", "*/", "*/*/", "*/*/*/"):
+            hits = sorted(glob.glob(os.path.join(root, depth + "workspace", "assets", USD_NAME)))
+            if hits:
+                return hits[0]
+    return None
+
+
+STARLING_USD = os.environ.pop("STARLING_USD", None)
 if STARLING_USD is None:
-    STARLING_USD = next((p for p in STARLING_USD_PATHS if _os.path.isfile(p)), None)
+    STARLING_USD = find_starling_usd()
 elif STARLING_USD.lower() in ("", "iris", "none"):
     STARLING_USD = None
-print(f"[starling] model: {STARLING_USD or 'Pegasus Iris USD, re-dimensioned'}")
+print(f"[starling] model: {STARLING_USD or 'Pegasus Iris USD, re-dimensioned (Starling USD not found)'}")
 
 # Camera: the C29 front hires camera (IMX412, 4056x3040 active, 1.55 um square
 # pixels; Sony IMX412-AACK flyer p. 2), CALIBRATED 2026-11-13 on our drone:
@@ -117,15 +155,14 @@ CAMERA_PITCH_DEG = 0.0
 # Isaac renders an ideal pinhole with square pixels and a centered principal
 # point, so only the horizontal FOV is set; take it from the calibration as
 # 2*atan(width / (2*fx)).
-import os as _os
-if "CAMERA_RESOLUTION" in _os.environ:
-    RESOLUTION = tuple(int(v) for v in _os.environ.pop("CAMERA_RESOLUTION").lower().split("x"))
-if "CAMERA_HFOV_DEG" in _os.environ:
-    HFOV_DEG = float(_os.environ.pop("CAMERA_HFOV_DEG"))
-if "CAMERA_POS" in _os.environ:
-    CAMERA_POS = tuple(float(v) for v in _os.environ.pop("CAMERA_POS").split(","))
-if "CAMERA_PITCH_DEG" in _os.environ:
-    CAMERA_PITCH_DEG = float(_os.environ.pop("CAMERA_PITCH_DEG"))
+if "CAMERA_RESOLUTION" in os.environ:
+    RESOLUTION = tuple(int(v) for v in os.environ.pop("CAMERA_RESOLUTION").lower().split("x"))
+if "CAMERA_HFOV_DEG" in os.environ:
+    HFOV_DEG = float(os.environ.pop("CAMERA_HFOV_DEG"))
+if "CAMERA_POS" in os.environ:
+    CAMERA_POS = tuple(float(v) for v in os.environ.pop("CAMERA_POS").split(","))
+if "CAMERA_PITCH_DEG" in os.environ:
+    CAMERA_PITCH_DEG = float(os.environ.pop("CAMERA_PITCH_DEG"))
 print(f"[starling] camera {RESOLUTION[0]}x{RESOLUTION[1]}, hFOV {HFOV_DEG} deg, "
       f"at {CAMERA_POS} m (body FLU), pitch {CAMERA_PITCH_DEG} deg up")
 
@@ -395,6 +432,184 @@ def apply_starling_geometry(stage):
           f"body inertia {tuple(round(v, 7) for v in body_inertia)} kg m^2")
 
 
+def ensure_ground(stage):
+    """
+    Add a physics ground plane at z = 0 if nothing outside the drone has a
+    collider (a fresh stage has none, and the drone would fall forever).
+    A world loaded before the spawn (Pegasus' Flat Grid, a course) is kept.
+    Runs after Multirotor() and before reset_async(): Pegasus' own World is
+    already made, so physics stays at Pegasus' 250 Hz (creating Isaac's World
+    first left it at 60 Hz, RESULTS_2026-11-17_swift_vio.md).
+    """
+    for prim in stage.Traverse():
+        if str(prim.GetPath()).startswith(DRONE_PATH):
+            continue
+        if prim.HasAPI(UsdPhysics.CollisionAPI):
+            print(f"[init] ground: using the stage's own ({prim.GetPath()} has a collider)")
+            return
+    try:
+        from pxr import PhysicsSchemaTools
+        PhysicsSchemaTools.addGroundPlane(stage, "/World/groundPlane", "Z", 50.0,
+                                          Gf.Vec3f(0.0, 0.0, 0.0), Gf.Vec3f(0.5, 0.5, 0.5))
+        print("[init] ground: added /World/groundPlane at z = 0")
+    except Exception as exc:
+        print(f"[init] WARNING: could not add a ground plane ({exc}); load a world "
+              f"(e.g. Pegasus Flat Grid) or the drone falls through")
+
+
+# ---- PX4 SITL parameters over MAVLink (see HOW TO USE) ----
+# PX4 SITL instance 0's onboard-payload link (ROMFS init.d-posix/px4-rc.mavlink:
+# PX4 listens on 14280 and talks to 14030). Nothing else in our stack uses it:
+# QGroundControl is on 14550 and the offboard bridge on 14540.
+PX4_PARAM_PX4_PORT   = 14280
+PX4_PARAM_LOCAL_PORT = 14030
+PX4_PARAM_OPTIONAL   = ("MPC_USE_HTE",)    # not in every PX4 build; "not found" is harmless
+PX4_PARAM_WARN_S     = 180.0               # print the paste-in fallback if PX4 is silent this long
+
+
+def _px4_param_wire(value):
+    """PX4_SITL_PARAMS value -> (float sent in PARAM_SET, MAV_PARAM_TYPE).
+    PX4 encodes parameters bytewise: an INT32 travels as its 4 bytes in the float."""
+    import struct
+    if isinstance(value, int):
+        return struct.unpack("<f", struct.pack("<i", value))[0], 6     # MAV_PARAM_TYPE_INT32
+    return float(value), 9                                              # MAV_PARAM_TYPE_REAL32
+
+
+def _px4_param_decode(msg):
+    """PARAM_VALUE -> (name, python value)."""
+    import struct
+    name = msg.param_id
+    if isinstance(name, bytes):
+        name = name.decode("ascii", "ignore")
+    name = name.rstrip("\x00")
+    if msg.param_type == 6:
+        return name, struct.unpack("<i", struct.pack("<f", msg.param_value))[0]
+    return name, msg.param_value
+
+
+def _px4_param_matches(want, got):
+    if isinstance(want, int):
+        return got == want
+    return abs(float(got) - want) <= 1e-6 * max(1.0, abs(want))
+
+
+def print_px4_param_lines():
+    for k, v in PX4_SITL_PARAMS.items():
+        print(f"param set {k} {v}")
+
+
+async def px4_param_task(params, px4_port=PX4_PARAM_PX4_PORT, local_port=PX4_PARAM_LOCAL_PORT,
+                         stop_after_first=False, sleep=asyncio.sleep):
+    """
+    Wait for PX4 on its payload MAVLink link, set every parameter in `params`
+    and check each against PX4's PARAM_VALUE reply. Repeats whenever PX4 goes
+    silent for 5 s and comes back (PX4 restarted). Returns the confirmation
+    dict after the first push if stop_after_first (tests), else runs until
+    cancelled. Errors only print: they must not break the spawn.
+    """
+    from pymavlink import mavutil
+    conn = mavutil.mavlink_connection(f"udpin:0.0.0.0:{local_port}", source_system=255,
+                                      source_component=191)
+    # Send to PX4 before it has spoken: newer pymavlink sends to `clients`, older to last_address.
+    px4_addr = ("127.0.0.1", px4_port)
+    conn.last_address = px4_addr
+    if hasattr(conn, "clients"):
+        conn.clients.add(px4_addr)
+        conn.clients_last_alive[px4_addr] = time.time()
+    probe_id = next(iter(params))
+    t0 = time.monotonic()
+    warned = False
+    try:
+        while True:
+            # 1. Wait for PX4: any message on the link (probe with a parameter read).
+            sysid, last_probe = None, 0.0
+            while sysid is None:
+                msg = _recv(conn)
+                if msg is not None and msg.get_type() != "BAD_DATA" and msg.get_srcSystem() != 255:
+                    sysid = msg.get_srcSystem()
+                    break
+                now = time.monotonic()
+                if now - last_probe > 1.0:
+                    last_probe = now
+                    try:
+                        conn.mav.param_request_read_send(1, 1, probe_id.encode(), -1)
+                    except OSError:
+                        pass                        # nothing listening on 14280 yet
+                if not warned and now - t0 > PX4_PARAM_WARN_S:
+                    warned = True
+                    print(f"[px4] no PX4 on UDP {px4_port} yet. If PX4 is already running, "
+                          f"paste these at pxh>:")
+                    print_px4_param_lines()
+                await sleep(0.1)
+            print(f"[px4] PX4 found (system {sysid}); setting {len(params)} Starling parameters")
+            await sleep(3.0)                        # let PX4 finish booting
+
+            # 2. Set, read back, retry what is not confirmed.
+            done = {}
+            for _ in range(4):
+                todo = [k for k in params if k not in done]
+                if all(k in PX4_PARAM_OPTIONAL for k in todo) and done:
+                    break
+                for k in todo:
+                    val, ptype = _px4_param_wire(params[k])
+                    conn.mav.param_set_send(sysid, 1, k.encode(), val, ptype)
+                    await sleep(0.05)               # the payload link is rate-limited
+                t_end = time.monotonic() + 2.0
+                while time.monotonic() < t_end:
+                    msg = _recv(conn, type="PARAM_VALUE")
+                    if msg is None:
+                        await sleep(0.05)
+                        continue
+                    name, got = _px4_param_decode(msg)
+                    if name in params and _px4_param_matches(params[name], got):
+                        done[name] = got
+            missing = [k for k in params if k not in done]
+            required = [k for k in missing if k not in PX4_PARAM_OPTIONAL]
+            if required:
+                print(f"[px4] WARNING: Starling parameters NOT set: {', '.join(required)}. "
+                      f"Paste these at pxh> before takeoff:")
+                print_px4_param_lines()
+            else:
+                note = f" ({', '.join(missing)} not in this PX4 build, harmless)" if missing else ""
+                print(f"[px4] {len(done)}/{len(params)} Starling parameters set and read back{note}. "
+                      f"Ready for takeoff.")
+            if stop_after_first:
+                return done
+
+            # 3. Watch for a PX4 restart: silent 5 s, then start over.
+            last_seen = time.monotonic()
+            while time.monotonic() - last_seen < 5.0:
+                while _recv(conn) is not None:
+                    last_seen = time.monotonic()
+                await sleep(0.5)
+            print("[px4] PX4 went quiet; will set the parameters again when it is back")
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        print(f"[px4] WARNING: automatic parameter setup failed ({exc}). Paste these at pxh>:")
+        print_px4_param_lines()
+    finally:
+        conn.close()
+
+
+def _recv(conn, **kw):
+    """recv_match that treats a refused / reset UDP port (PX4 not up yet) as no message."""
+    try:
+        return conn.recv_match(blocking=False, **kw)
+    except OSError:
+        return None
+
+
+def start_px4_param_task():
+    """Start px4_param_task in Isaac's event loop, replacing one from an earlier spawn."""
+    import builtins
+    old = getattr(builtins, "_starling_px4_param_task", None)
+    if old is not None and not old.done():
+        old.cancel()
+    builtins._starling_px4_param_task = asyncio.ensure_future(px4_param_task(PX4_SITL_PARAMS))
+
+
 async def main():
     pi = PegasusInterface()
     if pi.world is None:
@@ -478,6 +693,7 @@ async def main():
     )
 
     apply_starling_geometry(stage)
+    ensure_ground(stage)
 
     await pi.world.reset_async()
 
@@ -513,9 +729,8 @@ async def main():
     print(f"[init] Starling 2 Max: {MASS} kg, max thrust {4 * K_F * W_MAX ** 2:.2f} N "
           f"(T/W {4 * K_F * W_MAX ** 2 / (MASS * 9.81):.2f} at 12000 RPM), "
           f"hover {hover_w * 60 / (2 * math.pi):.0f} RPM = motor output {x_h:.3f} = hover thrust {u_h:.3f}")
-    print("[init] Before takeoff, paste into pxh> (or run px4/starling2max_sitl_params.sh):")
-    for k, v in PX4_SITL_PARAMS.items():
-        print(f"param set {k} {v}")
-    print("[init] Done — start PX4 SITL now")
+    start_px4_param_task()
+    print("[init] Done — press Play and start PX4 SITL. The Starling's PX4 parameters "
+          "are set automatically: wait for '[px4] ... parameters set' before takeoff.")
 
 asyncio.ensure_future(main())
