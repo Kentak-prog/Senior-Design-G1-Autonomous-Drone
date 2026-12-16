@@ -19,7 +19,7 @@ stay on the machine that recorded them. Everything else here is meant to be comm
 Scripts that make figures still write new ones into their own result folders; move them here when they are
 worth keeping.
 
-## GIFs (9)
+## GIFs (12)
 
 | File | What it shows / tests | MB | Was |
 |---|---|---|---|
@@ -32,6 +32,9 @@ worth keeping.
 | [`2026-11-18_speed-oval7_3-laps_swift-vio-vs-gps_v12a12.gif`](gifs/2026-11-18_speed-oval7_3-laps_swift-vio-vs-gps_v12a12.gif) | 3 laps at 12/12: Swift VIO vs GPS, VIO error flat over the laps | 4.9 | `Senior-Design-G1-Autonomous-Drone/Trajectory/isaac_results/speed_oval7_2026-11-18/laps3/flight_realtime.gif` |
 | [`2026-11-18_speed-oval7_mpc-rate_v12a12-vs-v14a14_gps_top-speed.gif`](gifs/2026-11-18_speed-oval7_mpc-rate_v12a12-vs-v14a14_gps_top-speed.gif) | Top-speed course: 12/12 (11.98 m/s) and 14/14 (14.00 m/s) on GPS; speed and tilt | 2.5 | `Senior-Design-G1-Autonomous-Drone/Trajectory/isaac_results/speed_oval7_2026-11-18/flight_realtime.gif` |
 | [`2026-11-18_speed-oval7_swift-vio-vs-no-filter_v12a12-v14a14.gif`](gifs/2026-11-18_speed-oval7_swift-vio-vs-no-filter_v12a12-v14a14.gif) | Top-speed course on the Swift VIO (12 and 14 m/s) vs the same drift without the filter (hits gate 1) | 2.0 | `Senior-Design-G1-Autonomous-Drone/Trajectory/isaac_results/speed_oval7_2026-11-18/flight_realtime_vio.gif` |
+| [`2026-11-23_real-drone_onboard-hybrid-detection_2m.gif`](gifs/2026-11-23_real-drone_onboard-hybrid-detection_2m.gif) | Real drone, onboard camera: hybrid YOLO + color detector on a gate at 2 m, running on the VOXL 2 | 2.5 | cut from `real_drone_reel.mp4` (showcase, clip 3) |
+| [`2026-11-28_one-gate_real-drone_onboard-gate-pass.gif`](gifs/2026-11-28_one-gate_real-drone_onboard-gate-pass.gif) | Real drone, onboard camera: autonomous flight through one gate (`one_gate_03_success`) | 2.6 | cut from `real_drone_reel.mp4` (showcase, clip 1) |
+| [`2026-12-09_speed-oval7_swift-vio_v12a12_3-laps_chase-cam.gif`](gifs/2026-12-09_speed-oval7_swift-vio_v12a12_3-laps_chase-cam.gif) | Isaac chase cam: Swift VIO + drift filter + MPC, 3 laps at 12/12, 2.5x speed | 3.9 | cut from `speedoval_3laps.mp4` (showcase) |
 
 ## Videos (53)
 
@@ -91,7 +94,7 @@ worth keeping.
 | [`explainer_min-snap-trajectory.mp4`](videos/explainer_min-snap-trajectory.mp4) *(local only)* | Explainer video: min-snap trajectory | 21.4 | `trajectory_explainer.mp4` |
 | [`explainer_mpc.mp4`](videos/explainer_mpc.mp4) *(local only)* | Explainer video: MPC | 30.6 | `mpc_explainer.mp4` |
 
-## Images (117)
+## Images (122)
 
 | File | What it shows / tests | MB | Was |
 |---|---|---|---|
@@ -197,8 +200,13 @@ worth keeping.
 | [`diagram_quadrotor-differential-flatness.png`](images/diagram_quadrotor-differential-flatness.png) | Quadrotor differential flatness | 0.3 | `quadrotor_flatness.png` |
 | [`diagram_quadrotor-differential-flatness.svg`](images/diagram_quadrotor-differential-flatness.svg) *(local only)* | Quadrotor differential flatness (vector) | 0.0 | `quadrotor_flatness.svg` |
 | [`isaac_starling2max-c29-model_drone-camera-view.png`](images/isaac_starling2max-c29-model_drone-camera-view.png) *(local only)* | Starling 2 Max C29 model in Isaac: drone camera view | 0.0 | `starling2max_c29_cad/isaac_test/isaac_c29_dronecam.png` |
+| [`isaac_gui_overview_starling-circle-course_annotated.png`](images/isaac_gui_overview_starling-circle-course_annotated.png) | Isaac GUI after the Starling spawn, sim clock, circle gates and PX4 connect, marked 1-6 (main README, Isaac steps) | 0.2 | screenshot of the pod's Isaac Sim, 2026-12-15 |
+| [`isaac_gui_script-editor_spawn-line.png`](images/isaac_gui_script-editor_spawn-line.png) | Script Editor with the `spawn_starling.py` line and the Run button marked (main README) | 0.02 | screenshot of the pod's Isaac Sim, 2026-12-15 |
+| [`isaac_gui_window-menu_script-editor.png`](images/isaac_gui_window-menu_script-editor.png) | Window menu with Script Editor marked (main README) | 0.03 | screenshot of the pod's Isaac Sim, 2026-12-15 |
 | [`isaac_starling2max-c29-model_front.png`](images/isaac_starling2max-c29-model_front.png) | Starling 2 Max C29 model in Isaac: front | 0.5 | `starling2max_c29_cad/isaac_test/isaac_c29_front.png` |
 | [`isaac_starling2max-c29-model_top.png`](images/isaac_starling2max-c29-model_top.png) | Starling 2 Max C29 model in Isaac: top | 0.4 | `starling2max_c29_cad/isaac_test/isaac_c29_top.png` |
+| [`terminal_git-clone.png`](images/terminal_git-clone.png) | Terminal: `git clone` of the repo (main README, Isaac step 1) | 0.03 | real output of a clone in the pod, 2026-12-15, drawn as a terminal |
+| [`terminal_px4-sitl_starling-params.png`](images/terminal_px4-sitl_starling-params.png) | Terminal: PX4 SITL connecting to Isaac, then `param show` with the Starling values (main README, Isaac step 6) | 0.1 | real PX4 output in the pod, 2026-12-15 (startup middle cut), drawn as a terminal |
 | [`poster_big-photo-drone-gate.png`](images/poster_big-photo-drone-gate.png) *(local only)* | Poster image: big photo drone gate | 3.7 | `poster_images/big_photo_drone_gate.png` |
 | [`poster_big-sim1-isaac-ui.png`](images/poster_big-sim1-isaac-ui.png) *(local only)* | Poster image: big sim1 isaac ui | 3.1 | `poster_images/big_sim1_isaac_ui.png` |
 | [`poster_big-sim2-fpv-gate-approach.png`](images/poster_big-sim2-fpv-gate-approach.png) *(local only)* | Poster image: big sim2 fpv gate approach | 1.9 | `poster_images/big_sim2_fpv_gate_approach.png` |

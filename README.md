@@ -2,6 +2,15 @@
 
 Autonomous Racing Drone: From Simulation to Deployment. Senior design (Engineering Design 2), Group 1, 2026.
 
+| Real drone, onboard camera | Isaac Sim, chase camera |
+|:---:|:---:|
+| <img src="graphics/gifs/2026-11-28_one-gate_real-drone_onboard-gate-pass.gif" width="100%" alt="The real Starling 2 Max flying itself through a gate, seen from its own front camera"> | <img src="graphics/gifs/2026-12-09_speed-oval7_swift-vio_v12a12_3-laps_chase-cam.gif" width="100%" alt="The simulated Starling racing three laps of a seven-gate oval in Isaac Sim"> |
+| The Starling 2 Max flies itself through a gate (2026-11-28) | Three laps of a 7-gate oval at up to 12 m/s on VIO + gate drift filter, no GPS (2.5x speed) |
+
+**Jump to:** [Directory of programs](#directory-of-programs) · [About this repository](#about-this-repository) ·
+[How it works, in pictures](#how-it-works-in-pictures) · [Running our repo in Isaac Sim](#running-our-repo-in-isaac-sim) ·
+[Following along or forking](#following-along-or-forking)
+
 ## Directory of programs
 
 Entry points (the programs you run) are in **bold**. Every folder also has `test_*.py` files: run each with
@@ -141,8 +150,131 @@ then moved to the real drone:
   comparable.
 
 **Quick start in Isaac Sim:** open `workspace/spawn_starling.py` in the Script Editor and press Run, then
-`sim_clock.py`, then a course (`spawn_gates_from_manifest.py`). Press Play and start PX4 SITL. The full
-staged procedure is in `px4/STARLING_QUICK_RUN.md`.
+`sim_clock.py`, then a course (`spawn_gates_from_manifest.py`). Press Play and start PX4 SITL. Step by step,
+with screenshots: [Running our repo in Isaac Sim](#running-our-repo-in-isaac-sim). The full staged procedure is
+in `px4/STARLING_QUICK_RUN.md`.
 
 **On the real drone:** `px4/VOXL2_BRINGUP_WINDOWS.md` covers setup, and `px4/fly_course_autonomous.sh` flies a
 course.
+
+### How it works, in pictures
+
+| 1. See the gates | 2. Know where the drone is |
+|:---:|:---:|
+| <img src="graphics/gifs/2026-11-23_real-drone_onboard-hybrid-detection_2m.gif" width="100%" alt="Onboard camera view with the detected gate corners and estimated range drawn over a real gate"> | <img src="graphics/gifs/2026-11-18_slalom3-pink_swift-vio-vs-no-filter_v8a10.gif" width="100%" alt="Top-down plot and error plot comparing VIO with and without the gate drift filter"> |
+| On the real drone: YOLO + color finds the gate's corners and SQPnP gives its pose (1.99 m measured vs 2.00 m by tape), 14 fps on the VOXL 2 | In Isaac: with the gate drift filter the VIO error stays under 0.4 m; without it the drone drifts into the first gate |
+| **3. Plan the path** | **4. Fly it** |
+| <img src="graphics/images/2026-10-23_3gate_min-snap-plan.png" width="100%" alt="Minimum-snap trajectory through three gates: 3D path, top and side views, speed, acceleration and attitude"> | <img src="graphics/images/diagram_control-block-diagram.png" width="100%" alt="Block diagram of the closed loop: min-snap reference, nonlinear MPC, quadrotor and extended Kalman filter"> |
+| Minimum-snap trajectory through three gates, with the speed, acceleration and attitude it asks of the drone | The closed loop: min-snap reference → nonlinear MPC → PX4 and the drone, with the state estimate fed back |
+
+| The real drone (CAD) | Its model in Isaac Sim |
+|:---:|:---:|
+| <img src="graphics/images/cad_starling2max-c29_iso.png" width="100%" alt="CAD render of the ModalAI Starling 2 Max"> | <img src="graphics/images/isaac_starling2max-c29-model_front.png" width="100%" alt="The Starling 2 Max model in Isaac Sim"> |
+
+Every figure, GIF and video of the project, with what each one shows, is listed in
+[`graphics/README.md`](graphics/README.md).
+
+## Running our repo in Isaac Sim
+
+**What you need** (the versions we used): Isaac Sim 4.5 with the Pegasus Simulator extension, PX4-Autopilot
+v1.18 built for SITL (`make px4_sitl_default`), and ROS 2 Humble for the flight stack in `ros2_nodes/`. We ran
+Isaac, PX4 and ROS 2 in separate containers that share one `/workspace` folder, so the paths below start with
+`/workspace`. On a single machine the steps are the same; only the paths change.
+
+<img src="graphics/images/isaac_gui_overview_starling-circle-course_annotated.png" width="100%" alt="Isaac Sim with the Starling spawned on the circle course: Window menu, Play and Stop, the Script Editor line and its output, the Stage tree and the front camera window marked 1 to 6">
+
+*What you should see at the end (2026-12-15, Isaac Sim 4.5). ① Window menu ② Play / Stop: shows Pause while the
+sim runs ③ the Script Editor line you run ④ its output: here PX4 has connected and the Starling's parameters are
+set ⑤ Stage tree: the drone (`Iris` prim, Starling model), `groundPlane`, `SimClockGraph` and the `TestGates`
+⑥ the drone's front camera.*
+
+**1. Clone the repo where Isaac can see it.**
+
+```bash
+cd /workspace        # or your home folder
+git clone https://github.com/Kentak-prog/Senior-Design-G1-Autonomous-Drone.git
+```
+
+<img src="graphics/images/terminal_git-clone.png" width="70%" alt="Terminal output of git clone for the repository, about 126 MiB">
+
+`spawn_starling.py` finds the Starling model (`workspace/assets/starling2max_c29.usd`) on its own when the clone
+is in `/workspace`, your home folder or Isaac's working folder, up to three folders deep.
+
+**2. Start Isaac Sim** with an empty stage, or a Pegasus world such as Flat Grid. If the stage has no ground,
+the spawn script adds one.
+
+**3. Open the Script Editor:** Window ▸ Script Editor.
+
+<img src="graphics/images/isaac_gui_window-menu_script-editor.png" width="40%" alt="Isaac Sim's Window menu with Script Editor marked">
+
+**4. Run three scripts, one at a time.** Paste a line into the editor (①) and press Run (②, or Ctrl+Enter). You
+can also open the file with File ▸ Open in the Script Editor and run it.
+
+<img src="graphics/images/isaac_gui_script-editor_spawn-line.png" width="70%" alt="The Script Editor with the spawn_starling.py line typed in and the Run button marked">
+
+```python
+exec(open("/workspace/Senior-Design-G1-Autonomous-Drone/workspace/spawn_starling.py").read())
+```
+```python
+exec(open("/workspace/Senior-Design-G1-Autonomous-Drone/workspace/sim_clock.py").read())
+```
+```python
+import os; os.environ["GATES_MANIFEST"] = "/workspace/Senior-Design-G1-Autonomous-Drone/Trajectory/isaac_results/circle_course/circle_course.json"; exec(open("/workspace/Senior-Design-G1-Autonomous-Drone/workspace/spawn_gates_from_manifest.py").read())
+```
+
+The first spawns the drone, the second puts every ROS 2 topic on the sim clock, and the third places the
+circle course's gates. For another course, point `GATES_MANIFEST` at its course file, for example
+`Trajectory/isaac_results/3_gates/course/3_gate_course.json`.
+
+**5. Check the output** (④). The spawn should print:
+- `[starling] model: …/workspace/assets/starling2max_c29.usd`. If it says `Pegasus Iris USD, re-dimensioned`,
+  the model wasn't found: check where you cloned the repo (step 1).
+- `[init] ground: …`: the stage's own ground, or `added /World/groundPlane`.
+- `[init] Done — press Play and start PX4 SITL.`
+
+The gate script prints `gate_0`, `gate_1` and `gate_2` with their positions. A window with the drone's front
+camera opens (⑥); it can open large, on top of everything, so drag it aside by its title bar. The Console fills
+with `Waiting for first heartbeat`: that is Pegasus waiting for PX4, and it is normal until step 6.
+
+**6. Start PX4 SITL** in a terminal. The spawn already started the simulation; if Play/Stop (②) shows Play
+rather than Pause, press it first.
+
+```bash
+cd /workspace/PX4-Autopilot && PX4_SIM_MODEL=none_iris ./build/px4_sitl_default/bin/px4 ./ROMFS/px4fmu_common/ -s ./ROMFS/px4fmu_common/init.d-posix/rcS -i 0
+```
+
+<img src="graphics/images/terminal_px4-sitl_starling-params.png" width="85%" alt="Terminal output of PX4 SITL starting, connecting to Isaac Sim on TCP port 4560, then param show confirming MPC_THR_HOVER 0.14 and CA_ROTOR0_PX 0.095">
+
+*PX4 starting (2026-12-15; the middle of its startup log is cut). `Simulator connected on TCP port 4560` means
+it found Isaac. The three `unknown param: MPC_USE_HTE` errors are the spawn script setting a parameter this PX4
+build doesn't have, which is harmless. `param show` confirms the Starling's values, e.g. `MPC_THR_HOVER` 0.14 and
+`CA_ROTOR0_PX` 0.095.*
+
+The spawn script finds PX4 and sets the Starling's parameters itself. Its output (④) then shows
+`[px4] 25/26 Starling parameters set and read back (MPC_USE_HTE not in this PX4 build, harmless). Ready for
+takeoff.` (it can take until the editor next refreshes to appear). Only if it says `Starling parameters NOT set`,
+paste the `param set` lines it prints at `pxh>`.
+
+**7. Fly.** At `pxh>`, `commander takeoff` hovers the drone. To fly the course with our flight stack (vision,
+VIO, min-snap and the MPC), follow `px4/STARLING_QUICK_RUN.md` from Stage 1. If PX4 answers `Arming denied`,
+run `ekf2 status`: it needs `local position: 1`. In SITL that comes from the simulated GPS, so `EKF2_GPS_CTRL`
+must not be 0.
+
+**If something goes wrong:** `workspace/reset_drone.py` puts the drone back upright at the takeoff spot without
+restarting Isaac. Run the spawn script only once per Isaac process.
+
+## Following along or forking
+
+The project is built so each stage can be checked before the next one, and you can stop at any stage:
+
+1. **No simulator needed.** Clone the repo and run the tests in any folder (`python3 <folder>/test_*.py`).
+   `Trajectory/simulate_min_snap.py` plans a course, and `Trajectory/simulate_vio_mpc.py` flies it offline on
+   VIO only, with plots.
+2. **Isaac Sim.** Follow the quick start above. `rl/isaac/runner.py` flies the controllers through PX4, and the
+   results land in `Trajectory/isaac_results/` and `rl/isaac/RESULTS_*.md`. To fly a different drone, add its
+   numbers to `control/vehicles.py`.
+3. **The real drone.** Bring up the VOXL 2 with `px4/VOXL2_BRINGUP_WINDOWS.md`, run the preflight checks, then
+   `px4/takeoff_hover.py` before a gate course. Our own logs are in `flight_logs/`, by date, to compare against.
+
+The [`graphics/`](graphics/) folder is the project's history in order: the file names start with the date, so
+reading them in order shows how the drone went from a Python simulation to flying itself through a real gate.
